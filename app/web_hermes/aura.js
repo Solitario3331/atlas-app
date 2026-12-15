@@ -1735,7 +1735,7 @@
   }
 
   /* ---------- pictures: attach, paste, drag and drop ---------- */
-  var pics = [], docs = [], MAX_PIC = 8 * 1024 * 1024, MAX_DOC = 25 * 1024 * 1024;
+  var pics = [], docs = [], MAX_PIC = 8 * 1024 * 1024, MAX_DOC = 300 * 1024 * 1024;
   function focusInput() { input.focus(); }
   function focusInputSoon() { setTimeout(focusInput, 0); setTimeout(focusInput, 150); }
   function picUrl(p) { return "data:" + p.media_type + ";base64," + p.data; }
@@ -1761,9 +1761,9 @@
   }
   /* Any other file (text, code, PDF, zip...): remember where it is; the assistant reads it from that path. */
   function addDoc(f) {
-    if (f.size > MAX_DOC) { toast("That file is too big (max 25 MB)."); return; }
     function keep(p) { docs.push({ name: f.name, path: p }); renderThumbs(); focusInput(); }
     if (f.pywebviewFullPath) { keep(f.pywebviewFullPath); return; }
+    if (f.size > MAX_DOC) { toast("That file is too big (max 300 MB)."); return; }
     if (!api) { toast("One moment, still loading."); return; }
     var r = new FileReader();
     r.onload = function () {
@@ -2766,15 +2766,24 @@
   var autoReload = true;
   try { autoReload = localStorage.getItem("auraAutoReload") !== "off"; } catch (x) { /* ignore */ }
   var DEV_SIZE = { phone: [390, 844, 1.4], tablet: [768, 1024, 1] }; // width, height, biggest zoom
+  var DEV_NAME = { phone: "Phone", tablet: "Tablet" };
+  var BEZEL = 12; // px of frame around the screen (also in aura.css)
   function fitDevice() {
     var d = DEV_SIZE[pane.dataset.dev], box = pane.querySelector(".pv-body");
     if (!d || !box || !box.clientWidth) return;
-    var s = Math.min(d[2], (box.clientWidth - 40) / d[0], (box.clientHeight - 40) / d[1]);
-    pane.style.setProperty("--dev-s", Math.max(0.2, s).toFixed(3));
+    var land = pane.dataset.rot === "1", w = land ? d[1] : d[0], h = land ? d[0] : d[1];
+    var s = Math.max(0.2, Math.min(d[2], (box.clientWidth - 56) / (w + BEZEL * 2), (box.clientHeight - 92) / (h + BEZEL * 2)));
+    pane.style.setProperty("--dev-s", s.toFixed(3));
+    pane.style.setProperty("--dev-w", w + "px");
+    pane.style.setProperty("--dev-h", h + "px");
+    var cap = $("pvCap");
+    if (cap) cap.textContent = DEV_NAME[pane.dataset.dev] + (land ? " (landscape)" : "") + "  ·  " + w + " × " + h + "  ·  " + Math.round(s * 100) + "%";
   }
   window.addEventListener("resize", fitDevice);
   if (window.ResizeObserver) new ResizeObserver(fitDevice).observe(document.querySelector(".pv-body"));
+  function devPop() { pane.classList.remove("dev-pop"); void pane.offsetWidth; pane.classList.add("dev-pop"); }
   function setDevice(d) {
+    if (pane.dataset.dev !== d) devPop();
     pane.dataset.dev = d;
     fitDevice();
     Array.prototype.forEach.call(pane.querySelectorAll(".ps-dev button"), function (b) {
@@ -2785,7 +2794,7 @@
     var bar = document.createElement("div"); bar.className = "pv-site"; bar.setAttribute("role", "toolbar"); bar.setAttribute("aria-label", "Preview tools");
     var html = '<span class="ps-kick">PREVIEW</span><span class="ps-name" id="psName"></span><span class="ps-fill"></span><div class="ps-dev" role="group" aria-label="Screen size">';
     DEVS.forEach(function (d) { html += '<button type="button" data-dev="' + d[0] + '" title="' + d[1] + ' size" aria-label="' + d[1] + ' size" aria-pressed="false">' + d[2] + '</button>'; });
-    html += '</div><button type="button" class="ps-auto ps-tool" id="psPick" title="Click a part of the site, then say what to change" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg><span>Edit</span></button>' +
+    html += '</div><button type="button" class="ps-rot" id="psRot" title="Rotate the device" aria-label="Rotate the device" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4.5h-4.5"/></svg></button><button type="button" class="ps-auto ps-tool" id="psPick" title="Click a part of the site, then say what to change" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10z"/><path d="M13.5 7.5l3 3"/></svg><span>Edit</span></button>' +
       '<button type="button" class="ps-auto ps-tool" id="psPub" title="Put this site online (you confirm by pressing Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg><span>Publish</span></button>' +
       '<button type="button" class="ps-auto" id="psAuto" title="Reload by itself when the site changes"><i aria-hidden="true"></i><span>Auto</span></button>';
     bar.innerHTML = html;
@@ -2804,6 +2813,14 @@
       siteDrop(e.dataTransfer && e.dataTransfer.files);
     });
     Array.prototype.forEach.call(bar.querySelectorAll(".ps-dev button"), function (b) { b.addEventListener("click", function () { setDevice(b.dataset.dev); }); });
+    var rot = bar.querySelector("#psRot");
+    rot.addEventListener("click", function () {
+      var on = pane.dataset.rot !== "1"; pane.dataset.rot = on ? "1" : "0";
+      rot.setAttribute("aria-pressed", on ? "true" : "false"); devPop(); fitDevice();
+    });
+    var bz = document.createElement("div"); bz.className = "pv-bezel"; bz.id = "pvBezel"; bz.setAttribute("aria-hidden", "true");
+    var cp = document.createElement("div"); cp.className = "pv-cap"; cp.id = "pvCap"; cp.setAttribute("aria-hidden", "true");
+    pane.querySelector(".pv-body").appendChild(bz); pane.querySelector(".pv-body").appendChild(cp);
     var auto = bar.querySelector("#psAuto");
     function paintAuto() { auto.setAttribute("aria-pressed", autoReload ? "true" : "false"); }
     auto.addEventListener("click", function () {
@@ -2888,8 +2905,8 @@
     var site = lastSite;
     if (!api || !api.add_to_site || !site || !showingSite()) { addFiles(files); return; }
     var all = Array.prototype.slice.call(files || [], 0, 10), done = [];
-    var items = all.filter(function (f) { return f.size <= 25 * 1024 * 1024; });
-    if (items.length < all.length) toast("Skipped files over 25 MB.");
+    var items = all.filter(function (f) { return f.size <= 300 * 1024 * 1024; });
+    if (items.length < all.length) toast("Skipped files over 300 MB.");
     if (!items.length) return;
     toast(items.length === 1 ? "Adding the file to your site..." : "Adding " + items.length + " files to your site...");
     function finish() {

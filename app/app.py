@@ -1827,7 +1827,7 @@ class Api:
         try:
             safe = re.sub(r"[^\w.\- ]", "_", Path(str(name)).name)[:80] or "file"
             raw = base64.b64decode(data)
-            if len(raw) > 25 * 1024 * 1024:
+            if len(raw) > 300 * 1024 * 1024:
                 return {"path": ""}
             DROP_DIR.mkdir(parents=True, exist_ok=True)
             out = DROP_DIR / (uuid.uuid4().hex[:8] + "_" + safe)
@@ -1891,8 +1891,8 @@ class Api:
                 return {"ok": False, "status": "Open one of your websites in the preview first."}
             safe = re.sub(r"[^\w.\-]", "_", Path(str(name)).name.replace(" ", "-"))[:80].strip("._") or "file"
             raw = base64.b64decode(data)
-            if len(raw) > 25 * 1024 * 1024:
-                return {"ok": False, "status": "That file is too big (max 25 MB)."}
+            if len(raw) > 300 * 1024 * 1024:
+                return {"ok": False, "status": "That file is too big (max 300 MB)."}
             stem, ext = os.path.splitext(safe)
             sub = "images" if ext.lower() in SITE_IMG_EXT else "files"
             folder = site.parent / sub
@@ -4151,6 +4151,8 @@ def _anim_thread(hwnd) -> None:
             dwm.DwmFlush()
             dwm.DwmFlush()
             hide_ghost()                     # ...and only then the picture goes: no gap, no jump
+            if u.IsZoomed(hwnd):             # restored to maximized: never leave it over the taskbar
+                threading.Thread(target=refit_maximized, daemon=True).start()
 
         # ---- the hook: runs on Atlas's window thread, only watches ----
         def on_pos_changing(lparam) -> None:

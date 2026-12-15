@@ -1557,7 +1557,7 @@
   }
 
   /* ---------- pictures: attach, paste, drag and drop ---------- */
-  var pics = [], docs = [], MAX_PIC = 8 * 1024 * 1024, MAX_DOC = 25 * 1024 * 1024;
+  var pics = [], docs = [], MAX_PIC = 8 * 1024 * 1024, MAX_DOC = 300 * 1024 * 1024;
   function focusInput() { input.focus(); }
   function focusInputSoon() { setTimeout(focusInput, 0); setTimeout(focusInput, 150); }
   function picUrl(p) { return "data:" + p.media_type + ";base64," + p.data; }
@@ -1583,9 +1583,9 @@
   }
   /* Any other file (text, code, PDF, zip...): remember where it is; the assistant reads it from that path. */
   function addDoc(f) {
-    if (f.size > MAX_DOC) { toast("That file is too big (max 25 MB)."); return; }
     function keep(p) { docs.push({ name: f.name, path: p }); renderThumbs(); focusInput(); }
     if (f.pywebviewFullPath) { keep(f.pywebviewFullPath); return; }
+    if (f.size > MAX_DOC) { toast("That file is too big (max 300 MB)."); return; }
     if (!api) { toast("One moment, still loading."); return; }
     var r = new FileReader();
     r.onload = function () {
@@ -2742,8 +2742,8 @@
     var site = lastSite;
     if (!api || !api.add_to_site || !site || !showingSite()) { addFiles(files); return; }
     var all = Array.prototype.slice.call(files || [], 0, 10), done = [];
-    var items = all.filter(function (f) { return f.size <= 25 * 1024 * 1024; });
-    if (items.length < all.length) toast("Skipped files over 25 MB.");
+    var items = all.filter(function (f) { return f.size <= 300 * 1024 * 1024; });
+    if (items.length < all.length) toast("Skipped files over 300 MB.");
     if (!items.length) return;
     toast(items.length === 1 ? "Adding the file to your site..." : "Adding " + items.length + " files to your site...");
     function finish() {
