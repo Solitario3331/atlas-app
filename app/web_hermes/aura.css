@@ -2911,3 +2911,9 @@ body.ag-open #railChat.on { color: var(--dim); background: none; }
 #connView .cn-off { flex: none; height: 28px; padding: 0 10px; margin-left: 4px; border-radius: 999px; font-size: 12px; color: var(--dim); background: none; display: none; }
 #connView .cn-item:hover .cn-off, #connView .cn-off:focus-visible { display: inline-block; }
 #connView .cn-off:hover { color: var(--danger); background: var(--danger-soft); }
+
+/* side chat open next to the workspace: the workspace shrinks to make room instead of sliding under the side chat */
+@media (min-width: 1180px) {
+  body.side-open #preview.open, body.side-open #preview.open[style*="--pv-w"] { flex-shrink: 1 !important; min-width: 260px !important; }
+  body.side-open #main { min-width: 300px; }
+}
