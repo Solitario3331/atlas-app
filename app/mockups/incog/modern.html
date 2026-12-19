@@ -1,0 +1,71 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Incognito modern</title>
+<style>
+  :root { --bg:#0f1115; --side:#0b0d10; --line:#23272f; --line2:#2c313a; --raised:#171a20; --hi:#e8ebf0; --text:#c9ced6; --dim:#8b93a1; --mute:#6b7280; --nous:#5B68FF; --link:#A4AAFF; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:#08090b; color:var(--hi); font:14px/1.4 "Segoe UI", system-ui, sans-serif; padding:22px; }
+  h1 { font-weight:600; font-size:13px; color:var(--dim); margin:0 0 16px 4px; }
+  .grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:18px; }
+  .tag { font-weight:600; font-size:13px; color:var(--hi); margin:0 0 8px 4px; }
+  .app { height:430px; border:1px solid var(--line); border-radius:14px; background:var(--bg); overflow:hidden; display:grid; grid-template-columns:150px 1fr; }
+  .side { background:var(--side); border-right:1px solid var(--line); padding:12px 10px; }
+  .sh { display:flex; align-items:center; gap:4px; font-weight:600; font-size:13px; margin-bottom:14px; }
+  .sh span { margin-right:auto; }
+  .ib { width:26px; height:26px; display:grid; place-items:center; border-radius:7px; color:var(--dim); }
+  .ib svg, .ico svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  .ib.on { color:var(--hi); background:#20242c; }
+  .row { height:9px; border-radius:4px; background:#1b1f26; margin:10px 2px; }
+  .main { position:relative; display:flex; flex-direction:column; align-items:center; padding:14px 16px 16px; }
+  .composer { margin-top:auto; width:92%; height:64px; border:1px solid var(--line); border-radius:14px; background:#14171c; padding:12px 14px; color:#5d6573; font-size:13px; }
+  .big { margin-top:auto; font:700 30px/1 Georgia, serif; letter-spacing:.06em; opacity:.9; }
+  .sub { color:var(--dim); font-size:12px; margin:8px 0 16px; }
+  .foot { display:flex; gap:10px; margin:10px 0 0 4px; align-items:center; color:var(--dim); font-size:12px; }
+  .foot .ib { width:32px; height:32px; } .foot .ib svg { width:19px; height:19px; }
+
+  /* A: quiet pill */
+  .a { display:inline-flex; align-items:center; gap:8px; padding:6px 12px 6px 10px; border-radius:999px; background:var(--raised); border:1px solid var(--line2); font-size:12.5px; color:var(--text); }
+  .a .ico { display:grid; color:var(--hi); }
+  .a .d { color:var(--mute); }
+
+  /* B: full-width bar with Exit */
+  .b { width:100%; display:flex; align-items:center; gap:10px; padding:9px 10px 9px 12px; border-radius:12px;
+       background:color-mix(in srgb, var(--nous) 10%, var(--raised)); border:1px solid color-mix(in srgb, var(--nous) 28%, var(--line)); font-size:12.5px; color:var(--text); }
+  .b .ico { display:grid; color:var(--link); }
+  .b strong { color:var(--hi); font-weight:600; }
+  .b .x { margin-left:auto; font-size:12px; color:var(--hi); padding:4px 10px; border-radius:8px; background:rgba(255,255,255,.06); border:1px solid var(--line2); }
+
+  /* C: card with icon tile */
+  .c { display:flex; align-items:center; gap:12px; padding:10px 16px 10px 10px; border-radius:14px; background:var(--raised); border:1px solid var(--line2); box-shadow:0 10px 30px -18px rgba(0,0,0,.8); }
+  .c .tile { width:34px; height:34px; border-radius:10px; display:grid; place-items:center; color:#fff; background:linear-gradient(160deg, #7480ff, #4a55e0); box-shadow:0 6px 18px -8px rgba(91,104,255,.8); }
+  .c .tile svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+  .c .t { font-weight:600; font-size:13.5px; color:var(--hi); }
+  .c .s { font-size:12px; color:var(--dim); margin-top:1px; }
+</style></head>
+<body>
+<h1>Incognito: pick A, B or C</h1>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <!-- ghost -->
+  <symbol id="ghost" viewBox="0 0 24 24"><path d="M5 20V11a7 7 0 0 1 14 0v9l-2.3-1.6L14.3 20 12 18.4 9.7 20l-2.4-1.6z"/><circle cx="9.5" cy="11" r=".6" fill="currentColor"/><circle cx="14.5" cy="11" r=".6" fill="currentColor"/></symbol>
+  <!-- dashed chat bubble -->
+  <symbol id="dash" viewBox="0 0 24 24"><path d="M12 4a8 8 0 0 1 6.9 12L20 20l-4-1.1A8 8 0 1 1 12 4z" stroke-dasharray="2.6 2.4"/></symbol>
+  <!-- eye off -->
+  <symbol id="eyeoff" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A9.7 9.7 0 0 1 12 5c6 0 9.5 7 9.5 7a17 17 0 0 1-2.6 3.4M6.6 6.6C4 8.3 2.5 12 2.5 12s3.5 7 9.5 7a9.3 9.3 0 0 0 4.4-1.1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+</defs></svg>
+<div class="grid">
+  <div><div class="tag">A · Quiet pill</div>
+    <div class="app"><div class="side"><div class="sh"><span>Chats</span><div class="ib"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div><div class="ib on"><svg><use href="#ghost"/></svg></div></div><div class="row"></div><div class="row"></div><div class="row" style="width:70%"></div></div>
+      <div class="main"><div class="a"><span class="ico"><svg><use href="#ghost"/></svg></span>Incognito<span class="d">· not saved</span></div>
+        <div class="big">ATLAS</div><div class="sub">What are we building today?</div><div class="composer">Plan a surprise date night...</div></div></div>
+    <div class="foot"><div class="ib on"><svg><use href="#ghost"/></svg></div>icon: ghost</div></div>
+  <div><div class="tag">B · Bar with Exit</div>
+    <div class="app"><div class="side"><div class="sh"><span>Chats</span><div class="ib"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div><div class="ib on"><svg><use href="#dash"/></svg></div></div><div class="row"></div><div class="row"></div><div class="row" style="width:70%"></div></div>
+      <div class="main"><div class="b"><span class="ico"><svg><use href="#dash"/></svg></span><span style="white-space:nowrap"><strong>Incognito</strong> · not saved</span><span class="x">Exit</span></div>
+        <div class="big">ATLAS</div><div class="sub">What are we building today?</div><div class="composer">Plan a surprise date night...</div></div></div>
+    <div class="foot"><div class="ib on"><svg><use href="#dash"/></svg></div>icon: dashed chat bubble</div></div>
+  <div><div class="tag">C · Card</div>
+    <div class="app"><div class="side"><div class="sh"><span>Chats</span><div class="ib"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div><div class="ib on"><svg><use href="#eyeoff"/></svg></div></div><div class="row"></div><div class="row"></div><div class="row" style="width:70%"></div></div>
+      <div class="main"><div class="c"><div class="tile"><svg><use href="#eyeoff"/></svg></div><div><div class="t">Incognito</div><div class="s">Nothing here is saved</div></div></div>
+        <div class="big">ATLAS</div><div class="sub">What are we building today?</div><div class="composer">Plan a surprise date night...</div></div></div>
+    <div class="foot"><div class="ib on"><svg><use href="#eyeoff"/></svg></div>icon: eye off</div></div>
+</div>
+</body></html>

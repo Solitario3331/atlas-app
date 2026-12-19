@@ -713,8 +713,7 @@
   }
   function paintPlaceholder() {
     var want, ag = typeof chatAgent === "object" && chatAgent ? agentFor(currentId) : null;
-    if (incogId && currentId === incogId) { emptyIdea = ""; want = "Incognito chat · not saved"; }
-    else if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
+    if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
     else if (messagesEl.querySelector(".msg")) { emptyIdea = ""; want = basePlaceholder.replace(/^Message (Aura|Atlas)/, "Reply to Atlas"); }
     else { if (!emptyIdea) emptyIdea = pickIdea(); want = emptyIdea; }
     if (input.placeholder !== want) input.placeholder = want;
@@ -2269,6 +2268,8 @@
     var on = !!incogId && currentId === incogId;
     document.body.classList.toggle("incog", on);
     var b = $("incogChat"); if (b) b.setAttribute("aria-pressed", on ? "true" : "false");
+    var pl = $("incogPill"); if (pl) pl.hidden = !on;
+    var ic = $("incogClose"); if (ic) ic.hidden = !on;
     paintPlaceholder();
   }
   function openSession(id) {
@@ -5983,6 +5984,7 @@
     if (!api) { toast("One moment, still loading."); return; }
     newChat().then(freshStart); // the chat you leave keeps working in the background
   });
+  $("incogClose").addEventListener("click", function () { if (api) newChat().then(freshStart); });   // X = leave incognito (it is deleted)
   $("incogChat").addEventListener("click", function () {
     if (!api) { toast("One moment, still loading."); return; }
     if (incogId && currentId === incogId) { newChat().then(freshStart); return; }   // click again = leave incognito

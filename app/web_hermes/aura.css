@@ -691,8 +691,18 @@ body.calm .upd-bar i { width: 100%; opacity: .5; }
 #incogChat { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r2); color: var(--dim); }
 #incogChat svg { width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #incogChat:hover { color: var(--hi); background: var(--hover); }
-#incogChat[aria-pressed="true"] { color: var(--link); background: color-mix(in srgb, var(--link) 14%, transparent); }
-body.incog #inputWrap textarea::placeholder { color: color-mix(in srgb, var(--link) 70%, var(--mute)); }
+#incogChat[aria-pressed="true"] { color: var(--hi); background: var(--active, var(--hover)); }
+.incog-pill { margin-left: 4px; display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 13px 5px 10px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line2); font-size: 12.5px; color: var(--text); white-space: nowrap; pointer-events: none; }
+.incog-pill[hidden] { display: none; }
+.incog-pill svg { width: 15px; height: 15px; fill: none; stroke: var(--hi); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+body.incog #chatTitle { visibility: hidden; }
+#incogClose[hidden] { display: none; }
+/* incognito: a frame around the whole chat (like Claude) */
+body.incog #main::after { content: ""; position: absolute; inset: 0; z-index: 50; pointer-events: none; border: 2px solid var(--incog-frame); border-radius: 12px; }
+:root { --incog-frame: rgba(255,255,255,.22); }
+:root[data-theme="light"] { --incog-frame: #1d1f23; }
+@media (prefers-color-scheme: light) { :root[data-theme="auto"] { --incog-frame: #1d1f23; } }
 .filter { display: none; }
 
 /* chat history page (professional) */
