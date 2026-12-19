@@ -1536,6 +1536,10 @@
     histClose(true); if (cv) connClose(true);   // only one page on top, only one rail button lit
     if (!agv) {
       agv = agEl("div"); agv.id = "agentsView"; agv.setAttribute("role", "region"); agv.setAttribute("aria-label", "Agents"); agv.tabIndex = -1;
+      agv.addEventListener("keydown", function (e) {   // ← → switch the agent in the slider on top of the list
+        if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || !agv || !agv._slide || /^(INPUT|TEXTAREA)$/.test((e.target || {}).tagName || "")) return;
+        e.preventDefault(); agv._slide(e.key === "ArrowRight" ? 1 : -1, true);
+      });
       $("main").appendChild(agv);
       $("railAgents").classList.add("on");
       document.body.classList.add("ag-open");   // only Agents is highlighted in the rail while this page is open
@@ -1651,14 +1655,14 @@
                               refresh: function () { connWait = {}; if (cv) connLoad(); } };
   document.addEventListener("keydown", function (e) { if (cv && e.key === "Escape" && !document.querySelector(".modal-back")) { e.preventDefault(); connClose(); } });
 
-  function agClose() {
-    var x = agEl("button", "ag-x"); x.type = "button"; x.title = "Close (Esc)"; x.setAttribute("aria-label", "Close agents");
+  function agClose(back) {   // X: on the Agents page it closes it; on an agent's own pages (back) it returns to the Agents page
+    var x = agEl("button", "ag-x"); x.type = "button"; x.title = back ? "Back to agents (Esc)" : "Close (Esc)"; x.setAttribute("aria-label", back ? "Back to agents" : "Close agents");
     x.innerHTML = agSvg('<path d="M6 6l12 12M18 6L6 18"/>');
-    x.addEventListener("click", function () { agentsClose(); });
+    x.addEventListener("click", function () { if (back) back(); else agentsClose(); });
     return x;
   }
   function agentAvatar(a, size) { // the agent's picture: your own upload, else its engraved medallion (see agArt)
-    var px = { xs: 18, sm: 28, md: 64, xl: 76, lg: 112 }[size] || 40;
+    var px = { xs: 18, sm: 28, md: 64, xl: 76, lg: 112, hero: 132 }[size] || 40;
     var s = document.createElement("span"); s.className = "ag-av" + (size ? " ag-" + size : ""); s.setAttribute("aria-hidden", "true");
     s.style.setProperty("--ag", a.color || "#7c8cff");
     var im = document.createElement("img"); im.alt = ""; im.draggable = false;
@@ -1697,28 +1701,84 @@
     if (fn) b.addEventListener("click", fn);
     return b;
   }
-  var AG_FEAT = ["researcher", "writer", "planner"];
-  var AG_TAG = { work: "Research, writing, email and your PC.", learn: "Lessons, languages and translation.", life: "Plans, food, money and travel.", create: "Posts, captions and ideas." };
-  function agFeatured(list) {   // the top row: three big cards with the agents' artwork
-    var w = agEl("div", "ag-feat"); w.setAttribute("role", "list"); w.setAttribute("aria-label", "Featured agents");
-    list.forEach(function (a, i) {
-      var c = agEl("button", "ag-fcard"); c.type = "button"; c.setAttribute("role", "listitem"); c.style.animationDelay = (i * 40) + "ms";
-      c.setAttribute("aria-label", a.name + ": " + (a.desc || ""));
-      var img = agEl("img"); img.alt = ""; img.draggable = false; img.src = a.image || agPin(a, "b") || agArt(agSpec(a), 480); c.appendChild(img);
-      var t = agEl("span", "ag-ftxt"), top = agEl("span", "ag-fname");
-      top.appendChild(agentAvatar(a, "sm")); top.appendChild(agEl("b", "", a.name));
-      t.appendChild(top); t.appendChild(agEl("span", "ag-fdesc", a.desc || ""));
-      c.appendChild(t);
-      c.addEventListener("click", function () { agentPage(a); });
-      w.appendChild(c);
-    });
+  var AG_ORDER = ["work", "learn", "life", "create"];
+  function agSorted() {   // ready-made agents by category, then your own
+    return agents.filter(function (a) { return a.builtin; }).sort(function (x, y) { return AG_ORDER.indexOf(x.category) - AG_ORDER.indexOf(y.category); })
+      .concat(agents.filter(function (a) { return !a.builtin; }));
+  }
+  function agPortrait(a, w) { return a.image || agPin(a, "p") || agArt(agSpec(a), w || 480); }
+  function agCatLabel(a) { return a.builtin ? agCatName(a.category) : "Yours"; }
+  var agSlideId = null;
+  function agSlider(list) {   // the top of the Agents page: one big agent, the next ones peek out on both sides
+    var w = agEl("section", "ag-slider"); w.setAttribute("aria-label", "Agents slider");
+    var ghost = agEl("div", "ag-ghost"); ghost.setAttribute("aria-hidden", "true");
+    var stage = agEl("div", "ag-stage"), under = agEl("div", "ag-under");
+    w.appendChild(ghost); w.appendChild(stage); w.appendChild(under);
+    var i = Math.max(0, list.findIndex(function (a) { return a.id === agSlideId; })), n = list.length;
+    function card(k, cls) {
+      var a = list[(k + n) % n], c = agEl("button", "ag-scard " + cls); c.type = "button";
+      c.setAttribute("aria-label", a.name); c.tabIndex = cls === "on" ? -1 : 0;
+      var im = agEl("img"); im.alt = ""; im.draggable = false; im.src = agPortrait(a); c.appendChild(im);
+      if (cls !== "on") c.addEventListener("click", function () { go(k - i); });
+      return c;
+    }
+    function draw() {
+      var a = list[i]; agSlideId = a.id;
+      ghost.textContent = a.name;
+      stage.textContent = "";
+      if (n > 4) { stage.appendChild(card(i - 2, "l2")); stage.appendChild(card(i + 2, "r2")); }
+      if (n > 1) { stage.appendChild(card(i - 1, "l")); stage.appendChild(card(i + 1, "r")); }
+      stage.appendChild(card(i, "on"));
+      if (n > 1) {
+        stage.appendChild(agBtn("ag-sarr prev", "", '<path d="M15 6l-6 6 6 6"/>', function () { go(-1); }));
+        stage.appendChild(agBtn("ag-sarr next", "", '<path d="M9 6l6 6-6 6"/>', function () { go(1); }));
+        stage.querySelector(".prev").setAttribute("aria-label", "Previous agent"); stage.querySelector(".next").setAttribute("aria-label", "Next agent");
+      }
+      under.textContent = "";
+      var box = agEl("div", "ag-utxt");
+      box.appendChild(agEl("div", "ag-ukick", agCatLabel(a) + " agent \u00b7 " + agModel(a.model)));
+      box.appendChild(agEl("h2", "ag-uname", a.name));
+      box.appendChild(agEl("p", "ag-udesc", a.desc || "Your own agent."));
+      var acts = agEl("div", "ag-uacts");
+      acts.appendChild(agBtn("ag-btn ag-primary ag-pill", "Chat with " + a.name, "", function () { agentStart(a); }));
+      acts.appendChild(agBtn("ag-btn ag-pill", "Settings", "", function () { agentPage(a); }));
+      box.appendChild(acts); under.appendChild(box);
+      agSetArt(agPin(a, "bg") || "agents_art/home_bg.jpg");
+      if (agv) Array.prototype.forEach.call(agv.querySelectorAll(".ag-tile, .ag-nm"), function (t) { t.classList.toggle("on", t.dataset.id === a.id); });
+    }
+    function go(d) { i = ((i + d) % n + n) % n; draw(); }
+    w._go = go; w._show = function (id) { var k = list.findIndex(function (a) { return a.id === id; }); if (k >= 0) { i = k; draw(); } };
+    if (n) draw();
     return w;
+  }
+  function agentName(a, i) {   // one name under the slider; click = show it in the slider
+    var b = agEl("button", "ag-item ag-nm" + (a.id === agSlideId ? " on" : ""), a.name); b.type = "button"; b.setAttribute("role", "listitem");
+    b.dataset.id = a.id; b.style.animationDelay = Math.min(i * 18, 260) + "ms"; b.title = a.desc || "";
+    b.addEventListener("click", function () { var sl = agv && agv.querySelector(".ag-slider"); if (sl && sl._show) sl._show(a.id); else agentPage(a); });
+    return b;
+  }
+  function newName() { var b = agEl("button", "ag-item ag-nm ag-newrow", "+ Create agent"); b.type = "button"; b.addEventListener("click", function () { agentEdit(null); }); return b; }
+  function agentTile(a, i) {   // one portrait card in the grid under the slider
+    var c = agEl("button", "ag-item ag-tile" + (a.id === agSlideId ? " on" : "")); c.type = "button"; c.setAttribute("role", "listitem");
+    c.dataset.id = a.id; c.style.animationDelay = Math.min(i * 14, 220) + "ms";
+    c.setAttribute("aria-label", a.name + ": " + (a.desc || ""));
+    var ph = agEl("span", "ag-tph"), im = agEl("img"); im.alt = ""; im.draggable = false; im.loading = "lazy"; im.src = agPortrait(a, 360);
+    ph.appendChild(im); c.appendChild(ph);
+    var box = agEl("span", "ag-tbox");   // the small box under the picture: name, a few words, model
+    box.appendChild(agEl("span", "ag-name", a.name));
+    box.appendChild(agEl("span", "ag-sig", agModel(a.model)));
+    c.appendChild(box);
+    c.addEventListener("click", function () {
+      var sl = agv && agv.querySelector(".ag-slider");
+      if (sl && sl._show) { sl._show(a.id); agv.scrollTo({ top: 0, behavior: "smooth" }); } else agentPage(a);
+    });
+    return c;
   }
   function agentsHome() {
     if (!agv) return;
     agv.textContent = ""; agv.scrollTop = 0;
     agSetArt("agents_art/home_bg.jpg");
-    var inn = agEl("div", "ag-in");
+    var inn = agEl("div", "ag-in ag-home");
     var head = agEl("header", "ag-head"), ht = agEl("div", "ag-htxt");
     ht.appendChild(agEl("h1", "ag-title", "Agents"));
     ht.appendChild(agEl("p", "ag-lead", "Every agent on this PC. Open one to chat with it or change how it works."));
@@ -1731,6 +1791,9 @@
     acts.appendChild(agClose());
     head.appendChild(acts);
     inn.appendChild(head);
+    var slider = agSlider(agSorted());
+    inn.appendChild(slider);
+    agv._slide = function (d) { if (slider.isConnected) slider._go(d); };
     var tabs = agEl("div", "ag-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Show");
     AG_CATS.forEach(function (c) {
       var b = agEl("button", "ag-tab" + (agCat === c[0] ? " on" : ""), c[1]); b.type = "button"; b.dataset.c = c[0]; b.setAttribute("role", "tab");
@@ -1741,39 +1804,28 @@
       });
       tabs.appendChild(b);
     });
-    inn.appendChild(tabs);
+    var bar = agEl("div", "ag-catbar"); bar.appendChild(tabs);   // under the slider: category buttons and the agents' names (no pictures, the slider has them)
+    inn.appendChild(bar);
     var body = agEl("div", "ag-body"); inn.appendChild(body);
     function newCard() {
-      var nw = agEl("button", "ag-item ag-newrow"); nw.type = "button";
+      var nw = agEl("button", "ag-item ag-tile ag-newrow"); nw.type = "button";
       nw.innerHTML = '<span class="ag-newav">' + agSvg('<path d="M12 5v14M5 12h14"/>') + "</span>";
-      var nt = agEl("span", "ag-itxt"); nt.appendChild(agEl("span", "ag-name", "Create agent")); nt.appendChild(agEl("span", "ag-desc", "Give it a name, a job and a picture."));
-      nw.appendChild(nt);
+      var nb = agEl("span", "ag-tbox"); nb.appendChild(agEl("span", "ag-name", "Create agent")); nb.appendChild(agEl("span", "ag-tnew", "Give it a name, a job and a picture."));
+      nw.appendChild(nb);
       nw.addEventListener("click", function () { agentEdit(null); });
       return nw;
     }
     function fill() {
       body.textContent = "";
-      var words = agQuery.toLowerCase().split(/\s+/).filter(Boolean), n = 0;
-      function hit(a) { var hay = (a.name + " " + (a.desc || "") + " " + agCatName(a.category)).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); }
-      function show(cat) { return words.length || agCat === "all" || agCat === cat; }   // a search looks everywhere
-      if (agCat === "all" && !words.length) {
-        var feat = AG_FEAT.map(agentById).filter(Boolean);
-        if (feat.length) body.appendChild(agFeatured(feat));
-      }
-      var own = agents.filter(function (a) { return !a.builtin && hit(a); });
-      function ownSection() {
-        var cards = own.map(function (a) { return agentRow(a, n++); });
-        if (!words.length) cards.push(newCard());
-        if (cards.length) body.appendChild(agPanel("Your agents", own.length, cards, "ag-mine", own.length ? "Agents you made yourself." : "Make one that does exactly what you need."));
-      }
-      if (own.length && show("mine")) ownSection();
-      AG_CATS.forEach(function (c) {
-        if (c[0] === "all" || c[0] === "mine" || !show(c[0])) return;
-        var list = agents.filter(function (a) { return a.builtin && a.category === c[0] && hit(a); });
-        if (list.length) body.appendChild(agPanel(c[1], list.length, list.map(function (a) { return agentRow(a, n++); }), "", AG_TAG[c[0]]));
-      });
-      if (!own.length && !words.length && (agCat === "all" || agCat === "mine")) ownSection();   // none yet: a quiet invite at the end
-      if (!body.querySelector(".ag-item:not(.ag-newrow)") && words.length) body.appendChild(agEl("div", "ag-none", "No agent matches \u201c" + agQuery + "\u201d."));
+      var words = agQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      function hit(a) { var hay = (a.name + " " + (a.desc || "") + " " + agCatLabel(a)).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); }
+      function show(a) { return words.length || agCat === "all" || (agCat === "mine" ? !a.builtin : a.builtin && a.category === agCat); }   // a search looks everywhere
+      var list = agSorted().filter(function (a) { return show(a) && hit(a); });
+      var names = agEl("div", "ag-names"); names.setAttribute("role", "list");
+      list.forEach(function (a, i) { names.appendChild(agentName(a, i)); });
+      if (!words.length && agCat === "mine") names.appendChild(newName());
+      if (names.children.length) body.appendChild(names);
+      if (!list.length && words.length) body.appendChild(agEl("div", "ag-none", "No agent matches \u201c" + agQuery + "\u201d."));
     }
     q.addEventListener("input", function () { agQuery = q.value.trim(); fill(); });
     fill();
@@ -1825,33 +1877,27 @@
     });
     agMenu(anchor, items);
   }
-  function agentPage(a) {
+  function agentPage(a) {   // the agent's own page = one glass sheet: its portrait with name and buttons on the left, settings on the right
     if (!agv) return;
     agv.textContent = ""; agv.scrollTop = 0;
-    var ban = agEl("div", "ag-banner"); ban.style.setProperty("--ag", a.color || "#7c8cff");
-    var pin = agPin(a, "b");
-    var bimg = agEl("img"); bimg.alt = ""; bimg.src = a.image || pin || agArt(agSpec(a), 640); ban.appendChild(bimg);
-    if (pin) ban.classList.add("pin");
-    agv.appendChild(ban);
-    agSetArt(agPin(a, "bg"));
-    var inn = agEl("div", "ag-in ag-detail"); inn.style.setProperty("--ag", a.color || "#7c8cff");
+    agSetArt(agPin(a, "bg") || "agents_art/home_bg.jpg");
+    var inn = agEl("div", "ag-in ag-detail ag-sheetpage"); inn.style.setProperty("--ag", a.color || "#7c8cff");
     var top = agEl("div", "ag-top");
     top.appendChild(agCrumbs([["Agents", agentsHome], [a.name]]));
-    top.appendChild(agClose());
+    top.appendChild(agClose(function () { agSlideId = a.id; agentsHome(); }));
     inn.appendChild(top);
-    var hero = agEl("div", "ag-hero");
-    var left = agEl("div", "ag-htxt");
-    var nm = agEl("div", "ag-hname");
-    nm.appendChild(agentAvatar(a, "md"));
-    nm.appendChild(agEl("h1", "ag-title", a.name));
-    nm.appendChild(agEl("span", "ag-badge" + (a.builtin ? "" : " mine"), a.builtin ? "Ready to use" : "Yours"));
-    left.appendChild(nm);
-    left.appendChild(agEl("p", "ag-sigline", (a.builtin ? agCatName(a.category) + " agent" : "Your agent") + " · " + agModel(a.model)));
-    left.appendChild(agEl("p", "ag-lead", a.desc || "Your own agent."));
-    hero.appendChild(left);
+    var sheet = agEl("div", "ag-sheet"), left = agEl("div", "ag-sleft"), right = agEl("div", "ag-sright");
+    var pim = agEl("img"); pim.alt = ""; pim.draggable = false; pim.src = agPortrait(a, 720); left.appendChild(pim);
+    var hero = agEl("div", "ag-hero"), txt = agEl("div", "ag-htxt");
+    var kick = agEl("p", "ag-sigline", (a.builtin ? agCatName(a.category) + " agent" : "Your agent") + " \u00b7 ");
+    kick.appendChild(agEl("span", "ag-badge" + (a.builtin ? "" : " mine"), a.builtin ? "Ready to use" : "Yours"));
+    txt.appendChild(kick);
+    txt.appendChild(agEl("h1", "ag-title", a.name));
+    txt.appendChild(agEl("p", "ag-lead", a.desc || "Your own agent."));
+    hero.appendChild(txt);
     var acts = agEl("div", "ag-hacts");
-    acts.appendChild(agBtn("ag-btn ag-primary", "Chat with agent", "", function () { agentStart(a); }));
-    var more = agBtn("ag-btn ag-sq", "", '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>');
+    acts.appendChild(agBtn("ag-btn ag-primary ag-pill", "Chat with " + a.name, "", function () { agentStart(a); }));
+    var more = agBtn("ag-btn ag-sq ag-pill", a.builtin ? "Make a copy" : "", a.builtin ? "" : '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>');
     more.title = "More"; more.setAttribute("aria-label", "More"); more.setAttribute("aria-haspopup", "menu");
     more.addEventListener("click", function () {
       agMenu(more, a.builtin ? [{ label: "Make a copy", note: "to change it", fn: function () { agentEdit(a, true); } }]
@@ -1859,7 +1905,7 @@
     });
     acts.appendChild(more);
     hero.appendChild(acts);
-    inn.appendChild(hero);
+    left.appendChild(hero);
     function setRow(label, sub, value, onClick) {
       var r = agEl(onClick ? "button" : "div", "ag-row" + (onClick ? " ag-ask" : "")); if (onClick) { r.type = "button"; r.addEventListener("click", function () { onClick(r); }); }
       var l = agEl("span", "ag-rl"); l.appendChild(agEl("span", "ag-rt", label)); if (sub) l.appendChild(agEl("span", "ag-rs", sub));
@@ -1869,18 +1915,23 @@
       return r;
     }
     var edit = a.builtin ? function () { agentEdit(a, true); } : function () { agentEdit(a); };
-    inn.appendChild(agPanel("Who it is", null, [
-      setRow("Name and picture", a.builtin ? "Make a copy to change it" : "", a.name, edit),
-      setRow("Instructions", "What it is told at the start of every chat", "", function () { agentInstr(a); })]));
-    inn.appendChild(agPanel("How it thinks", null, [
-      setRow("AI model", "The model its new chats start with", agModel(a.model), function (r) { agModelMenu(a, r.querySelector(".ag-rv") || r); }),
-      setRow("Memory", "What Atlas remembers about you is shared with every agent", "Shared")]));
+    right.appendChild(agPanel("How it thinks", null, [
+      setRow("AI model", "Its new chats start on this", agModel(a.model), function (r) { agModelMenu(a, r.querySelector(".ag-rv") || r); }),
+      setRow("Memory", "What Atlas knows about you is shared with every agent", "Shared")]));
+    right.appendChild(agPanel("Who it is", null, [
+      setRow("Instructions", "What it is told at the start of every chat", "", function () { agentInstr(a); }),
+      setRow("Name and picture", a.builtin ? "Make a copy to change it" : "", a.name, edit)]));
     var full = typeof isChatMode !== "function" || isChatMode(a.model);
-    inn.appendChild(agPanel("What it can use", null, [full ? setRow("Everything Atlas can do", "Web, files and commands on this PC, the preview panel, pictures and reminders", "On")
-                                                         : setRow("Chat", "This model answers in the chat. Pick a Claude model for web, files and PC work", "Chat only")]));
-    if (a.starters && a.starters.length) {
-      inn.appendChild(agPanel("Try asking", null, a.starters.map(function (t) { return setRow(t.trim(), "", "", function () { agentStart(a, t); }); })));
+    right.appendChild(agPanel("What it can use", null, [full ? setRow("Everything Atlas can do", "Web, files and commands, the preview panel, pictures and reminders", "On")
+                                                           : setRow("Chat", "This model answers in the chat. Pick a Claude model for web, files and PC work", "Chat only")]));
+    if (a.starters && a.starters.length) {   // the questions as ice glass pills; one click starts the chat
+      var sec = agEl("section", "ag-section ag-asks"), h = agEl("h3", "ag-sec"); h.appendChild(agEl("span", "", "Try asking")); sec.appendChild(h);
+      var pl = agEl("div", "ag-askpills");
+      a.starters.forEach(function (t) { var b = agEl("button", "ag-row ag-askpill", t.trim()); b.type = "button"; b.addEventListener("click", function () { agentStart(a, t); }); pl.appendChild(b); });
+      sec.appendChild(pl); right.appendChild(sec);
     }
+    sheet.appendChild(left); sheet.appendChild(right);
+    inn.appendChild(sheet);
     agv.appendChild(inn);
     agv.focus({ preventScroll: true });
   }
@@ -1890,7 +1941,7 @@
     var inn = agEl("div", "ag-in ag-detail");
     var top = agEl("div", "ag-top");
     top.appendChild(agCrumbs([["Agents", agentsHome], [a.name, function () { agentPage(agentById(a.id) || a); }], ["Instructions"]]));
-    top.appendChild(agClose());
+    top.appendChild(agClose(function () { agSlideId = a.id; agentsHome(); }));
     inn.appendChild(top);
     inn.appendChild(agEl("h1", "ag-title", "Instructions"));
     inn.appendChild(agEl("p", "ag-lead", "What " + a.name + " is told at the start of every chat. Changes apply to new chats."));
@@ -2119,6 +2170,36 @@
       });
     });
   }
+  function agentFlyRect() { var av = document.querySelector("#main.agent-chat #agentHello .ag-av"); return av && av.offsetWidth ? av.getBoundingClientRect() : null; }
+  function agentStage(empty, from) {   // an agent chat: its background behind the empty chat; once you write, the background fades and its picture moves to a corner
+    var main = $("main"); if (!main) return;
+    var a = agentFor(currentId), bg = $("agentBg"), fl = $("agentFloat");
+    if (!bg) { bg = agEl("div"); bg.id = "agentBg"; bg.setAttribute("aria-hidden", "true"); main.insertBefore(bg, main.firstChild); }
+    if (!fl) {
+      fl = agEl("button"); fl.id = "agentFloat"; fl.type = "button"; fl.hidden = true;
+      fl.addEventListener("click", function () { var x = agentFor(currentId); if (x) agentsOpen(x.id); });
+      main.appendChild(fl);
+    }
+    var art = a ? agPin(a, "bg") || a.image || "" : "";
+    if (a && bg.dataset.id !== a.id) { bg.dataset.id = a.id; bg.style.setProperty("--agbg", art ? 'url("' + art + '")' : "none"); }
+    main.classList.toggle("ag-bg-on", !!(a && empty && art));
+    var show = !!(a && !empty);
+    if (!show) { fl.hidden = true; fl.classList.remove("in"); return; }
+    if (fl.dataset.id !== a.id) {
+      fl.dataset.id = a.id; fl.textContent = ""; fl.appendChild(agentAvatar(a, "md"));
+      fl.title = a.name + ": see what it does"; fl.setAttribute("aria-label", a.name + " agent");
+    }
+    var was = !fl.hidden; fl.hidden = false;
+    if (was || calmMotion) return;
+    if (from) {   // fly from the big picture in the middle to the corner
+      var to = fl.getBoundingClientRect(), sc = from.width / (to.width || 1);
+      fl.style.transition = "none"; fl.style.transformOrigin = "0 0";
+      fl.style.transform = "translate(" + (from.left - to.left) + "px," + (from.top - to.top) + "px) scale(" + sc + ")";
+      void fl.offsetWidth;
+      fl.style.transition = "transform .6s cubic-bezier(.2,.75,.15,1)"; fl.style.transform = "";
+      setTimeout(function () { fl.style.transition = ""; fl.style.transformOrigin = ""; }, 650);
+    } else { fl.classList.remove("in"); void fl.offsetWidth; fl.classList.add("in"); }   // an older agent chat: a small pop
+  }
   function agentPaint() { // this chat's agent: name in the message box, its own welcome and ideas while the chat is empty
     var a = agentFor(currentId), main = $("main");
     main.classList.toggle("agent-chat", !!a);
@@ -2141,9 +2222,10 @@
     }
     chips.textContent = "";
     paintPlaceholder();
+    agentStage(main.classList.contains("is-empty"), null);
     if (!a) return;
     hello.style.setProperty("--ag", a.color || "#7c8cff"); hello.style.setProperty("--ag2", a.color2 || a.color || "#c86bff");
-    hello.appendChild(agentAvatar(a, "xl"));
+    hello.appendChild(agentAvatar(a, "hero"));
     hello.appendChild(agEl("h1", "ag-hname-c", a.name));
     hello.appendChild(agEl("p", "ag-hdesc", a.desc || "Your own agent."));
     (a.starters || []).forEach(function (t) {
@@ -2624,7 +2706,9 @@
       var empty = messagesEl.childElementCount === 0 && !messagesEl.classList.contains("loading") && !(typeof termVisible === "function" && termVisible());
       if (empty === mainEl.classList.contains("is-empty")) return;
       var before = lastTop >= 0 ? lastTop : wrap.offsetTop;
+      var agFrom = !empty ? agentFlyRect() : null;   // where the agent's big picture was, so its small one can fly from there
       mainEl.classList.toggle("is-empty", empty);
+      agentStage(empty, agFrom);
       var after = wrap.offsetTop;
       lastTop = after;
       var d = before - after;

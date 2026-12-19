@@ -1,0 +1,185 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Agents layout options</title>
+<style>
+@font-face{font-family:Geist;src:url(../../web_hermes/fonts/Geist-Variable.woff2)}
+@font-face{font-family:"Geist Mono";src:url(../../web_hermes/fonts/GeistMono-Variable.woff2)}
+@font-face{font-family:Oswald;src:url(../../web_hermes/fonts/Oswald.ttf)}
+:root{--bg:#0e0f12;--p:#16171b;--p2:#1c1d22;--line:#26272d;--hi:#f2f3f5;--tx:#c9cbd1;--dim:#8a8d96;--acc:#7c8cff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px Geist,system-ui}
+.bar{position:sticky;top:0;z-index:9;display:flex;gap:8px;align-items:center;padding:10px 16px;background:#0b0c0fee;border-bottom:1px solid var(--line)}
+.bar b{color:var(--hi);margin-right:6px;font-weight:600}.bar .sp{width:18px}
+.bar button{white-space:nowrap;background:var(--p2);border:1px solid var(--line);color:var(--tx);border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+.bar button.on{background:var(--hi);color:#111;border-color:var(--hi)}
+.view{position:relative;min-height:calc(100vh - 50px);overflow:hidden}
+.art{position:absolute;inset:0;background-size:auto 112%;background-position:right -2% top -4%;background-repeat:no-repeat;z-index:0}
+.art:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,var(--bg) 0%,#0e0f12f5 34%,#0e0f1294 64%,#0e0f124d 100%),linear-gradient(0deg,var(--bg) 0%,transparent 45%)}
+.in{position:relative;z-index:1;max-width:980px;margin:0 auto;padding:40px 28px 60px}
+h1.t{font:500 44px/1 Oswald;color:var(--hi);margin:0}.lead{color:var(--dim);margin:10px 0 0;font-size:13.5px}
+.mono{font:500 10.5px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.tabs{display:inline-flex;gap:2px;padding:3px;background:#15161acc;border:1px solid var(--line);border-radius:9px;margin:22px 0 26px}
+.tabs span{padding:5px 13px;border-radius:6px;color:var(--dim);font-size:13px}.tabs span.on{background:var(--p2);color:var(--hi)}
+.head{display:flex;justify-content:space-between;align-items:flex-start}
+.acts{display:flex;gap:8px}.srch{width:190px;height:34px;border:1px solid var(--line);border-radius:8px;background:#15161acc;color:var(--dim);display:flex;align-items:center;padding:0 12px;font-size:13px}
+.btn{height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--p2);color:var(--hi);display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px;cursor:pointer}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.sec{margin:30px 0 12px;display:flex;align-items:baseline;gap:10px}.sec h3{margin:0;color:var(--hi);font-size:15px}.sec .c{margin-left:auto}
+img.av{border-radius:50%;object-fit:cover;display:block;flex:none;box-shadow:0 0 0 1px #ffffff1a}
+/* ---- HOME A: portrait cards ---- */
+.ga{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.ca{background:#16171bd9;border:1px solid var(--line);border-radius:14px;padding:18px 16px 16px;display:flex;flex-direction:column;align-items:center;text-align:center;cursor:pointer}
+.ca:hover{border-color:#3a3c45;background:#1c1d22e6}
+.ca img{width:84px;height:84px;margin-bottom:12px}.ca b{color:var(--hi);font-size:14.5px}.ca p{margin:6px 0 10px;color:var(--dim);font-size:12.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ca .mono{margin-top:auto}
+/* ---- HOME B: bigger rows ---- */
+.gb{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cb{display:flex;gap:16px;align-items:center;background:#16171bd9;border:1px solid var(--line);border-radius:14px;padding:14px 16px;cursor:pointer}
+.cb:hover{border-color:#3a3c45;background:#1c1d22e6}.cb img{width:64px;height:64px}
+.cb .x{flex:1;min-width:0}.cb b{color:var(--hi);font-size:14.5px;display:flex;justify-content:space-between}.cb p{margin:5px 0 0;color:var(--dim);font-size:12.5px;line-height:1.45}
+/* ---- HOME C: picture tiles ---- */
+.gc{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.cc{position:relative;aspect-ratio:1/1.12;border-radius:14px;overflow:hidden;border:1px solid var(--line);cursor:pointer}
+.cc img{width:100%;height:100%;object-fit:cover;display:block}
+.cc .o{position:absolute;inset:auto 0 0 0;padding:40px 14px 13px;background:linear-gradient(0deg,#0b0c0ff2 10%,#0b0c0fb0 55%,transparent)}
+.cc b{color:var(--hi);font-size:15px;display:block}.cc p{margin:4px 0 0;color:#b9bcc4;font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cc .mono{position:absolute;top:10px;right:10px;background:#0b0c0fcc;padding:3px 7px;border-radius:5px;color:#cfd2da}
+.cc:hover{border-color:#5a5d68}
+/* ---- DETAIL shared ---- */
+.crumb{display:flex;justify-content:space-between;color:var(--dim);font-size:13px;margin-bottom:28px}.crumb b{color:var(--hi);font-weight:500}
+.panel{background:#16171bd9;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:14px 16px;border-top:1px solid var(--line)}.row:first-child{border-top:0}
+.row .l{flex:1}.row .l b{color:var(--hi);font-weight:600;display:block}.row .l span{color:var(--dim);font-size:12.5px}.row .v{color:var(--tx)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{background:#16171bd9;border:1px solid var(--line);border-radius:999px;padding:9px 14px;color:var(--hi);font-size:13px;cursor:pointer}.chip:hover{border-color:#4a4d57}
+.badge{font:700 10.5px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;background:var(--hi);color:#111;border-radius:4px;padding:4px 8px}
+/* DETAIL A: profile */
+.pa{display:flex;gap:26px;align-items:center;margin-bottom:30px}.pa img{width:132px;height:132px;box-shadow:0 0 0 3px #0e0f12,0 0 0 4px #ffffff30,0 10px 40px #4fa8ff40}
+.pa h1{font:500 56px/1 Oswald;color:var(--hi);margin:0}.pa .m{display:flex;gap:10px;align-items:center;margin-top:12px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{background:#16171bd9;border:1px solid var(--line);border-radius:14px;padding:16px}.tile .mono{display:block;margin-bottom:8px}.tile b{color:var(--hi);font-size:15px}.tile span{display:block;color:var(--dim);font-size:12.5px;margin-top:4px}
+/* DETAIL B: big portrait column */
+.pb{display:grid;grid-template-columns:260px 1fr;gap:34px;align-items:start}
+.pb .side{position:sticky;top:70px}.pb .side img{width:260px;height:300px;border-radius:18px;object-fit:cover;display:block;border:1px solid #ffffff22;box-shadow:0 20px 60px #0008}
+.pb h1{font:500 50px/1 Oswald;color:var(--hi);margin:0}
+/* DETAIL C: cover banner */
+.cov{position:relative;height:210px;border-radius:18px;overflow:hidden;border:1px solid var(--line)}.cov img{width:100%;height:100%;object-fit:cover;filter:saturate(1.1)}
+.cov:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#0e0f12 0%,transparent 70%)}
+.pc{display:flex;gap:20px;align-items:flex-end;margin:-62px 0 26px 24px;position:relative;z-index:2}.pc img{width:124px;height:124px;box-shadow:0 0 0 4px #0e0f12}
+.pc h1{font:500 48px/1 Oswald;color:var(--hi);margin:0}
+.ttab{display:flex;gap:22px;border-bottom:1px solid var(--line);margin-bottom:20px}.ttab span{padding:10px 0;color:var(--dim)}.ttab span.on{color:var(--hi);box-shadow:inset 0 -2px 0 var(--hi)}
+
+/* ---- HOME C2: organised tiles ---- */
+.in.wide{max-width:1180px}
+.bar2{display:flex;align-items:center;gap:14px;margin:22px 0 18px}.bar2 .tabs{margin:0}.bar2 .ln{flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+.g6{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.t6{position:relative;aspect-ratio:4/5;border-radius:12px;overflow:hidden;cursor:pointer;background:#111;outline:1px solid #ffffff14;outline-offset:-1px}
+.t6 img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.t6 .sh{position:absolute;inset:0;background:linear-gradient(0deg,#07080bf5 0%,#07080bcc 26%,transparent 56%),repeating-linear-gradient(0deg,#0000 0 2px,#00000022 2px 3px)}
+.t6 .no{position:absolute;top:9px;left:10px;background:#07080b99;padding:2px 5px;border-radius:4px;font:600 10px "Geist Mono";letter-spacing:.1em;color:#ffffffb0}
+.t6 .ct{position:absolute;top:9px;right:10px;font:600 9.5px "Geist Mono";letter-spacing:.1em;text-transform:uppercase;color:#d8f6ff;background:#07080b99;border:1px solid #ffffff1f;padding:2px 6px;border-radius:4px}
+.t6 .bt{position:absolute;left:12px;right:12px;bottom:11px}
+.t6 b{display:block;color:#fff;font:500 19px/1.05 Oswald;letter-spacing:.01em}
+.t6 .md{display:flex;align-items:center;gap:6px;margin-top:6px;font:500 9.5px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;color:#9fb3c8}
+.t6 .md i{width:5px;height:5px;border-radius:50%;background:#5ff3ff;box-shadow:0 0 6px #5ff3ff}
+.t6 .co{position:absolute;width:10px;height:10px;border:1.5px solid #8ff4ff;opacity:0}
+.t6 .co.a{top:6px;left:6px;border-right:0;border-bottom:0}.t6 .co.b{top:6px;right:6px;border-left:0;border-bottom:0}.t6 .co.c{bottom:6px;left:6px;border-right:0;border-top:0}.t6 .co.d{bottom:6px;right:6px;border-left:0;border-top:0}
+.t6:hover{outline:1px solid #8ff4ffaa}.t6:hover .co{opacity:1}.t6:hover img{filter:brightness(1.12) saturate(1.1)}.t6:hover .no,.t6:hover .ct{opacity:0}
+.t6.new{background:#16171bb3;outline:1px dashed #ffffff2e;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--dim)}
+.t6.new span{width:42px;height:42px;border-radius:50%;border:1px solid #ffffff30;display:grid;place-items:center;font-size:22px;color:var(--hi)}
+.t6.new:hover{outline:1px dashed #8ff4ffaa;color:var(--hi)}
+.foot{display:flex;justify-content:space-between;margin-top:14px}
+
+/* ---- shared modern tile ---- */
+.mt{position:relative;border-radius:22px;overflow:hidden;cursor:pointer;background:#111}
+.mt img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mt:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff14;pointer-events:none}
+.mt .cap{position:absolute;left:10px;right:10px;bottom:10px;padding:10px 12px;border-radius:14px;background:#0c0d1199;backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);border:1px solid #ffffff14}
+.mt .cap b{display:block;color:#fff;font-weight:600;font-size:14px;letter-spacing:-.01em}
+.mt .cap span{display:block;color:#ffffffa0;font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mt:hover img{transform:scale(1.03)}.mt img{transition:transform .5s cubic-bezier(.2,.7,.2,1)}
+.mt.big .cap{left:16px;right:auto;bottom:16px;max-width:70%;padding:14px 16px}.mt.big .cap b{font:500 30px/1 Oswald;letter-spacing:.005em}.mt.big .cap span{white-space:normal;margin-top:6px;font-size:12.5px}
+.mt .cap .pill{display:inline-flex;width:auto;white-space:nowrap;align-items:center;gap:6px;margin-top:10px;padding:5px 10px;border-radius:999px;background:#fff;color:#0b0c10!important;font-size:12px;font-weight:600}
+/* D1 bento */
+.bento{display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:150px;gap:12px;grid-auto-flow:dense}
+.bento .big{grid-column:span 2;grid-row:span 2}.bento .tall{grid-row:span 2}.bento .wide{grid-column:span 2}
+/* D2 masonry */
+.mas{columns:4;column-gap:12px}.mas .mt{break-inside:avoid;margin-bottom:12px;display:block}
+.mas .mt img{position:relative;height:auto;aspect-ratio:var(--r)}
+/* D3 rows */
+.rowh{display:flex;align-items:baseline;gap:10px;margin:34px 0 14px}.rowh h3{margin:0;font:500 26px/1 Oswald;color:var(--hi)}.rowh p{margin:0;color:var(--dim);font-size:13px}
+.strip{display:flex;gap:14px;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.strip .mt{flex:none;width:200px;height:260px}
+.strip .mt.first{width:420px}
+
+/* ---- E: organised + modern ---- */
+.eg{display:grid;gap:22px 14px}
+.e1{grid-template-columns:repeat(6,1fr)}
+.ec{cursor:pointer}
+.ec .ph{position:relative;aspect-ratio:3/4;border-radius:18px;overflow:hidden;background:#111}
+.ec .ph img{width:100%;height:100%;object-fit:cover;display:block}
+.ec .ph:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff14}
+.ec b{display:block;margin:10px 2px 0;color:var(--hi);font-weight:600;font-size:13.5px}
+.ec span{display:block;margin:2px 2px 0;color:var(--dim);font-size:12px}
+.ec:hover .ph:after{box-shadow:inset 0 0 0 2px #ffffffcc}
+/* E2 spotlight */
+.spot{position:relative;display:grid;grid-template-columns:1.1fr 1fr;border-radius:24px;overflow:hidden;background:#13141899;border:1px solid #ffffff12;margin-bottom:34px;backdrop-filter:blur(10px)}
+.spot .im{position:relative;min-height:300px}.spot .im img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.spot .im:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent 55%,#131418)}
+.spot .tx{padding:34px 34px 30px 10px;display:flex;flex-direction:column;justify-content:center}
+.spot h2{margin:8px 0 10px;font:500 48px/1 Oswald;color:var(--hi)}.spot p{margin:0;color:var(--tx);line-height:1.55}
+.spot .dots{display:flex;gap:6px;margin-top:22px}.spot .dots i{width:6px;height:6px;border-radius:9px;background:#ffffff33}.spot .dots i.on{width:20px;background:#fff}
+.hl{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 14px}.hl h3{margin:0;color:var(--hi);font-size:15px;font-weight:600}
+/* E3 circles */
+.e3{grid-template-columns:repeat(6,1fr);gap:28px 14px}
+.ci{text-align:center;cursor:pointer}
+.ci .rg{width:132px;height:132px;margin:0 auto;border-radius:50%;padding:3px;background:conic-gradient(from 200deg,#7ee8ff,#6b7bff,#c9b8ff,#7ee8ff)}
+.ci .rg img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;border:3px solid var(--bg)}
+.ci b{display:block;margin-top:12px;color:var(--hi);font-weight:600;font-size:13.5px}.ci span{display:block;margin-top:3px;color:var(--dim);font-size:12px}
+.ci:hover .rg{background:#fff}
+</style></head><body>
+<div class="bar"><b>Agents page</b><button data-v="hA">A</button><button data-v="hB">B</button><button data-v="hC">C</button><button data-v="hH">E1 Gallery</button><button data-v="hI">E2 Spotlight</button><button data-v="hJ">E3 Circles</button><button data-v="hE">D1 Bento</button><button data-v="hF">D2 Pinterest</button><button data-v="hG">D3 Rows</button>
+<span class="sp"></span><b>Agent page</b><button data-v="dA">Profile</button><button data-v="dB">Big portrait</button><button data-v="dC">Cover</button>
+<span class="sp"></span></div>
+<div class="view" id="v"></div>
+<script>
+var AG=[{"id": "researcher", "name": "Researcher", "desc": "Finds answers on the web, checks them against good sources and tells you what is true.", "category": "work", "model": "opus", "starters": ["Which phone has the best camera under 500 euros right now?", "What changed in the news this week, in short?", "Is intermittent fasting actually healthy? What does the research say?"]}, {"id": "writer", "name": "Writer", "desc": "Writes and polishes emails, messages, posts and texts in the tone you want.", "category": "work", "model": "claude", "starters": ["Write a polite email asking my landlord to fix the heating.", "Make this message sound friendlier: ", "Write a short birthday message for my sister."]}, {"id": "planner", "name": "Planner", "desc": "Turns trips, events and busy weeks into clear, realistic plans.", "category": "life", "model": "claude", "starters": ["Plan a 3-day trip to Rome for two on a mid budget.", "Help me plan my week: work, gym 3 times and studying.", "Plan a birthday party for 10 people at home."]}, {"id": "pc-helper", "name": "PC Helper", "desc": "Fixes problems on this PC, tidies files and changes settings for you.", "category": "work", "model": "claude", "starters": ["My PC feels slow. Can you find out why?", "Tidy my Downloads folder into sub-folders by type.", "Which programs start with Windows, and which can I turn off?"]}, {"id": "tutor", "name": "Tutor", "desc": "Explains anything step by step and checks that you really got it.", "category": "learn", "model": "claude", "starters": ["Explain how compound interest works.", "Teach me the basics of Excel formulas.", "Help me understand photosynthesis for my exam."]}, {"id": "shopper", "name": "Shopper", "desc": "Compares products and prices and tells you which one is worth it.", "category": "life", "model": "claude", "starters": ["Best wireless earbuds under 100 euros?", "Is this a good deal? ", "Which robot vacuum should I buy for a small flat?"]}, {"id": "email", "name": "Email Assistant", "desc": "Writes replies, sorts out long threads and finds the right words for hard emails.", "category": "work", "model": "auto", "starters": ["Reply to this email and say no politely: ", "Summarise this email thread for me: ", "Write an email asking for a raise."]}, {"id": "data", "name": "Excel & Data", "desc": "Formulas, tables and charts: explains your data and builds the spreadsheet for you.", "category": "work", "model": "claude", "starters": ["Which formula adds up a column only when another column says Paid?", "Make me a monthly budget spreadsheet.", "Explain what this data shows: "]}, {"id": "career", "name": "CV & Job Helper", "desc": "Improves your CV, writes cover letters and gets you ready for interviews.", "category": "work", "model": "opus", "starters": ["Improve my CV for this job: ", "Write a cover letter for a junior designer job.", "Practice a job interview with me."]}, {"id": "coder", "name": "Coder", "desc": "Builds small tools, scripts and websites, and fixes code that does not work.", "category": "work", "model": "fable", "starters": ["Make a small website for my bakery.", "Write a script that renames my photos by date.", "Why does this code not work? "]}, {"id": "language", "name": "Language Teacher", "desc": "Practise a new language in real conversations, with gentle corrections.", "category": "learn", "model": "auto", "starters": ["Let's practise Spanish, I'm a beginner.", "Teach me 10 phrases for my trip to Italy.", "Correct my German: "]}, {"id": "translator", "name": "Translator", "desc": "Translates text naturally, keeping the tone, not word for word.", "category": "learn", "model": "auto", "starters": ["Translate into Albanian: ", "How do I say this politely in French: ", "Translate this menu: "]}, {"id": "chef", "name": "Chef", "desc": "Recipes from what is in your fridge, meal plans and step-by-step cooking help.", "category": "life", "model": "auto", "starters": ["I have eggs, rice and spinach. What can I cook?", "Plan healthy dinners for this week.", "Teach me a simple pasta sauce."]}, {"id": "fitness", "name": "Fitness Coach", "desc": "Workouts that fit your level, time and equipment, and keeps you going.", "category": "life", "model": "auto", "starters": ["Make me a 20-minute home workout, no equipment.", "Plan 3 gym days a week for a beginner.", "Help me start running."]}, {"id": "money", "name": "Money Helper", "desc": "Budgets, savings plans and money questions, explained without jargon.", "category": "life", "model": "claude", "starters": ["Help me make a monthly budget on 1,500 euros.", "How can I save 3,000 euros in a year?", "Is it better to rent or buy? Explain simply."]}, {"id": "travel", "name": "Travel Guide", "desc": "Where to go, what to see and how to get around, with real local tips.", "category": "life", "model": "claude", "starters": ["What should I see in Lisbon in 2 days?", "Cheap places for a beach holiday in June?", "How do I get from the airport to the centre of Prague?"]}, {"id": "gifts", "name": "Gift Finder", "desc": "Thoughtful gift ideas for anyone, for any budget.", "category": "life", "model": "auto", "starters": ["Gift for my dad who loves fishing, 50 euros.", "Birthday gift for a 10-year-old.", "Last-minute gift for a colleague."]}, {"id": "social", "name": "Social Media", "desc": "Posts, captions and ideas for Instagram, TikTok, LinkedIn and more.", "category": "create", "model": "auto", "starters": ["Write an Instagram caption for my new cafe.", "Turn this into a LinkedIn post: ", "Give me 10 TikTok ideas for a bakery."]}]
+;
+var M={opus:"Opus 5.5",claude:"Sonnet 5.5",haiku:"Haiku 5.5",fable:"Fable 5.2",auto:"Haiku 5.5"};
+var CAT=[["work","Work","Research, writing, email and your PC."],["learn","Learn","Lessons, languages and translation."],["life","Life","Plans, food, money and travel."],["create","Create","Posts, captions and ideas."]];
+var A="../../web_hermes/agents_art/",home="hH",det="dA",cur=null,v=document.getElementById("v");
+function m(a){return M[a.model]||a.model}
+function card(a){var o="<img class=av src='"+A+a.id+"_o.jpg'>";
+ if(home=="hA")return "<div class=ca data-id="+a.id+">"+o+"<b>"+a.name+"</b><p>"+a.desc+"</p><span class=mono>"+m(a)+"</span></div>";
+ if(home=="hB")return "<div class=cb data-id="+a.id+">"+o+"<div class=x><b>"+a.name+"<span class=mono>"+m(a)+"</span></b><p>"+a.desc+"</p></div></div>";
+ return "<div class=cc data-id="+a.id+"><img src='"+A+a.id+"_o.jpg'><span class=mono>"+m(a)+"</span><div class=o><b>"+a.name+"</b><p>"+a.desc+"</p></div></div>";}
+function rHome(){if(home=="hD")return rHome2();if("hHhIhJ".indexOf(home)>=0)return rHome4();if("hEhFhG".indexOf(home)>=0)return rHome3();var g={hA:"ga",hB:"gb",hC:"gc"}[home],h="<div class=art style=\"background-image:url('"+A+"home_bg.jpg')\"></div><div class=in><div class=head><div><h1 class=t>Agents</h1><p class=lead>Every agent on this PC. Open one to chat with it or change how it works.</p></div><div class=acts><div class=srch>Search agents</div><div class=btn>+ Create agent</div></div></div><div class=tabs><span class=on>All</span><span>Yours</span><span>Work</span><span>Learn</span><span>Life</span><span>Create</span></div>";
+ CAT.forEach(function(c){var l=AG.filter(function(a){return a.category==c[0]});if(!l.length)return;h+="<div class=sec><h3>"+c[1]+"</h3><span class=lead style='margin:0'>"+c[2]+"</span><span class='mono c'>"+l.length+"</span></div><div class="+g+">"+l.map(card).join("")+"</div>"});
+ v.innerHTML=h+"</div>";}
+function rHome2(){var CN={work:"Work",learn:"Learn",life:"Life",create:"Create"},ord=["work","learn","life","create"],L=AG.slice().sort(function(x,y){return ord.indexOf(x.category)-ord.indexOf(y.category)});
+ var h="<div class=art style=\"background-image:url('"+A+"home_bg.jpg')\"></div><div class='in wide'><div class=head><div><h1 class=t>Agents</h1><p class=lead>Every agent on this PC. Open one to chat with it or change how it works.</p></div><div class=acts><div class=srch>Search agents</div><div class=btn>+ Create agent</div></div></div>";
+ h+="<div class=bar2><div class=tabs><span class=on>All</span><span>Yours</span><span>Work</span><span>Learn</span><span>Life</span><span>Create</span></div><span class=ln></span><span class=mono>"+L.length+" agents</span></div><div class=g6>";
+ L.forEach(function(a,i){h+="<div class=t6 data-id="+a.id+"><img src='"+A+a.id+"_o.jpg'><div class=sh></div><span class=no>"+String(i+1).padStart(2,"0")+"</span><span class=ct>"+CN[a.category]+"</span><i class='co a'></i><i class='co b'></i><i class='co c'></i><i class='co d'></i><div class=bt><b>"+a.name+"</b><div class=md><i></i>"+m(a)+"</div></div></div>"});
+ v.innerHTML=h+"</div><div class=foot><span class=mono>Hover a tile for its corners · click to open</span><span class=mono>Atlas agents</span></div></div>";}
+function mt(a,cls,extra){return "<div class='mt "+(cls||"")+"' data-id="+a.id+" style='"+(extra||"")+"'><img src='"+A+a.id+"_o.jpg'><div class=cap><b>"+a.name+"</b><span>"+a.desc+"</span>"+(cls=="big"?"<span class=pill>Chat · "+m(a)+"</span>":"")+"</div></div>"}
+function rHome3(){var h="<div class=art style=\"background-image:url('"+A+"home_bg.jpg')\"></div><div class='in wide'><div class=head><div><h1 class=t>Agents</h1><p class=lead>Every agent on this PC. Open one to chat with it or change how it works.</p></div><div class=acts><div class=srch>Search agents</div><div class=btn>+ Create agent</div></div></div><div class=tabs><span class=on>All</span><span>Yours</span><span>Work</span><span>Learn</span><span>Life</span><span>Create</span></div>";
+ if(home=="hE"){var sz={researcher:"big",tutor:"tall",translator:"tall",travel:"big",email:"tall",social:"tall"};h+="<div class=bento>"+AG.map(function(a){return mt(a,sz[a.id]||"")}).join("")+"</div>";}
+ else if(home=="hF"){var R=["4/5","1/1","3/4","4/5","1/1","2/3"];h+="<div class=mas>"+AG.map(function(a,i){return "<div class=mt data-id="+a.id+"><img src='"+A+a.id+"_o.jpg' style='--r:"+R[i%6]+"'><div class=cap><b>"+a.name+"</b><span>"+m(a)+"</span></div></div>"}).join("")+"</div>";}
+ else CAT.forEach(function(c,ci){var l=AG.filter(function(a){return a.category==c[0]});if(!l.length)return;h+="<div class=rowh><h3>"+c[1]+"</h3><p>"+c[2]+"</p></div><div class=strip>"+l.map(function(a,i){return mt(a,i==0&&l.length>2?"first":"")}).join("")+"</div>"});
+ v.innerHTML=h+"</div>";}
+function rHome4(){var ord=["work","learn","life","create"],L=AG.slice().sort(function(x,y){return ord.indexOf(x.category)-ord.indexOf(y.category)});
+ var h="<div class=art style=\"background-image:url('"+A+"home_bg.jpg')\"></div><div class='in wide'><div class=head><div><h1 class=t>Agents</h1><p class=lead>Every agent on this PC. Open one to chat with it or change how it works.</p></div><div class=acts><div class=srch>Search agents</div><div class=btn>+ Create agent</div></div></div><div class=tabs><span class=on>All</span><span>Yours</span><span>Work</span><span>Learn</span><span>Life</span><span>Create</span></div>";
+ function ec(a){return "<div class=ec data-id="+a.id+"><div class=ph><img src='"+A+a.id+"_o.jpg'></div><b>"+a.name+"</b><span>"+m(a)+"</span></div>"}
+ if(home=="hH")h+="<div class='eg e1'>"+L.map(ec).join("")+"</div>";
+ else if(home=="hI"){var f=AG[0];h+="<div class=spot data-id="+f.id+"><div class=im><img src='"+A+f.id+"_o.jpg'></div><div class=tx><span class=mono>Featured agent</span><h2>"+f.name+"</h2><p>"+f.desc+"</p><div style='margin-top:20px'><span class='btn pri' style='height:38px'>Chat with "+f.name+"</span></div><div class=dots><i class=on></i><i></i><i></i></div></div></div><div class=hl><h3>All agents</h3><span class=mono>"+L.length+"</span></div><div class='eg e1'>"+L.map(ec).join("")+"</div>";}
+ else h+="<div class='eg e3'>"+L.map(function(a){return "<div class=ci data-id="+a.id+"><div class=rg><img src='"+A+a.id+"_o.jpg'></div><b>"+a.name+"</b><span>"+m(a)+"</span></div>"}).join("")+"</div>";
+ v.innerHTML=h+"</div>";}
+function rows(a){return "<div class=panel><div class=row><div class=l><b>Instructions</b><span>What it is told at the start of every chat</span></div>›</div><div class=row><div class=l><b>AI model</b><span>The model its new chats start with</span></div><span class=v>"+m(a)+"</span> ›</div><div class=row><div class=l><b>Memory</b><span>Shared with every agent</span></div><span class=v>Shared</span></div><div class=row><div class=l><b>Everything Atlas can do</b><span>Web, files and commands, preview panel, pictures and reminders</span></div><span class=v>On</span></div></div>"}
+function chips(a){return "<div class=chips>"+(a.starters||[]).map(function(s){return "<span class=chip>"+s+"</span>"}).join("")+"</div>"}
+function rDet(a){var bg="<div class=art style=\"background-image:url('"+A+a.id+"_bg.jpg')\"></div>",cr="<div class=crumb><span><span id=back style='cursor:pointer'>Agents</span> › <b>"+a.name+"</b></span><span>✕</span></div>",o=A+a.id+"_o.jpg",h;
+ var cat=a.category[0].toUpperCase()+a.category.slice(1)+" agent · "+m(a);
+ if(det=="dA")h=bg+"<div class=in>"+cr+"<div class=pa><img class=av src='"+o+"'><div style='flex:1'><h1>"+a.name+"</h1><div class=m><span class=badge>Ready to use</span><span class=mono>"+cat+"</span></div><p class=lead>"+a.desc+"</p></div><div class=acts><div class='btn pri'>Chat with agent</div><div class=btn>···</div></div></div>"
+   +"<div class=sec><h3>Try asking</h3></div>"+chips(a)+"<div class=sec><h3>Settings</h3></div><div class=g2><div class=tile><span class=mono>AI model</span><b>"+m(a)+"</b><span>Its new chats start with this</span></div><div class=tile><span class=mono>Instructions</span><b>View</b><span>What it is told every chat</span></div><div class=tile><span class=mono>Memory</span><b>Shared</b><span>With every agent</span></div><div class=tile><span class=mono>Can use</span><b>Everything Atlas can do</b><span>Web, files, PC, preview, pictures</span></div></div></div>";
+ else if(det=="dB")h=bg+"<div class=in>"+cr+"<div class=pb><div class=side><img src='"+o+"'><div class='btn pri' style='width:100%;justify-content:center;margin-top:14px;height:40px'>Chat with agent</div></div><div><span class=badge>Ready to use</span><h1 style='margin-top:14px'>"+a.name+"</h1><p class=mono style='margin-top:12px'>"+cat+"</p><p class=lead>"+a.desc+"</p><div class=sec><h3>Try asking</h3></div>"+chips(a)+"<div class=sec><h3>Settings</h3></div>"+rows(a)+"</div></div></div>";
+ else h=bg+"<div class=in>"+cr+"<div class=cov><img src='"+A+a.id+"_b.jpg'></div><div class=pc><img class=av src='"+o+"'><div style='flex:1;padding-bottom:6px'><h1>"+a.name+"</h1><p class=mono style='margin:10px 0 0'>"+cat+"</p></div><div class=acts style='padding-bottom:10px'><div class='btn pri'>Chat with agent</div><div class=btn>···</div></div></div><p class=lead style='margin:0 0 20px'>"+a.desc+"</p><div class=ttab><span class=on>Try asking</span><span>Settings</span><span>Instructions</span></div>"+chips(a)+"<div class=sec><h3>Settings</h3></div>"+rows(a)+"</div>";
+ v.innerHTML=h;document.getElementById("back").onclick=function(){cur=null;draw()};}
+function draw(){document.querySelectorAll(".bar button").forEach(function(b){b.classList.toggle("on",b.dataset.v==home||b.dataset.v==det)});cur?rDet(cur):rHome();scrollTo(0,0)}
+document.querySelector(".bar").onclick=function(e){var d=e.target.dataset.v;if(!d)return;if(d[0]=="h"){home=d;cur=null}else{det=d;cur=cur||AG[0]}draw()};
+v.onclick=function(e){var c=e.target.closest("[data-id]");if(!c)return;cur=AG.filter(function(a){return a.id==c.dataset.id})[0];draw()};
+draw();
+</script></body></html>
