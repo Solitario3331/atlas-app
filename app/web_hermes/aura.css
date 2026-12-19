@@ -688,6 +688,11 @@ body.calm .upd-bar i { width: 100%; opacity: .5; }
 #searchChat { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r2); color: var(--dim); }
 #searchChat svg { width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #searchChat:hover { color: var(--hi); background: var(--hover); }
+#incogChat { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--r2); color: var(--dim); }
+#incogChat svg { width: var(--icon); height: var(--icon); fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#incogChat:hover { color: var(--hi); background: var(--hover); }
+#incogChat[aria-pressed="true"] { color: var(--link); background: color-mix(in srgb, var(--link) 14%, transparent); }
+body.incog #inputWrap textarea::placeholder { color: color-mix(in srgb, var(--link) 70%, var(--mute)); }
 .filter { display: none; }
 
 /* chat history page (professional) */

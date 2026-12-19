@@ -713,7 +713,8 @@
   }
   function paintPlaceholder() {
     var want, ag = typeof chatAgent === "object" && chatAgent ? agentFor(currentId) : null;
-    if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
+    if (incogId && currentId === incogId) { emptyIdea = ""; want = "Incognito chat · not saved"; }
+    else if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
     else if (messagesEl.querySelector(".msg")) { emptyIdea = ""; want = basePlaceholder.replace(/^Message (Aura|Atlas)/, "Reply to Atlas"); }
     else { if (!emptyIdea) emptyIdea = pickIdea(); want = emptyIdea; }
     if (input.placeholder !== want) input.placeholder = want;
@@ -2262,11 +2263,21 @@
   /* Open a chat. If it is still working (maybe started before you switched away), its live state comes back:
      text so far, step lines and the running timer. The work of the chat you leave keeps going. */
   var navBack = [], navFwd = [], navStep = false;   // chats you were in, for the mouse back/forward buttons
+  /* incognito: this chat is never listed or searchable and is deleted (by app.py) once you leave it */
+  var incogId = "";
+  function incogPaint() {
+    var on = !!incogId && currentId === incogId;
+    document.body.classList.toggle("incog", on);
+    var b = $("incogChat"); if (b) b.setAttribute("aria-pressed", on ? "true" : "false");
+    paintPlaceholder();
+  }
   function openSession(id) {
-    if (!navStep && currentId && currentId !== id) { navBack.push(currentId); if (navBack.length > 50) navBack.shift(); navFwd = []; }
+    if (currentId && currentId === incogId && id !== incogId) { navBack = navBack.filter(function (x) { return x !== incogId; }); incogId = ""; }
+    if (!navStep && currentId && currentId !== id && currentId !== incogId) { navBack.push(currentId); if (navBack.length > 50) navBack.shift(); navFwd = []; }
     histClose(true); agentsClose(true);
     if (view) view.detach();
     currentId = id;
+    incogPaint();
     modeFor(id);
     trayKey = ""; trayPaint(null); setTimeout(trayPoll, 0);
     sideSwitch(id);
@@ -2675,12 +2686,15 @@
     clearTimeout(introT); introT = setTimeout(function () { messagesEl.classList.remove("intro"); }, 1000);
     focusInput();
   }
-  function newChat() {
+  function newChat(incog) {
     histClose(true); agentsClose(true);
-    return api.new_session().then(function (id) {
+    return (incog ? api.new_incognito() : api.new_session()).then(function (id) {
       if (!id) throw new Error("no id");
       if (view) view.detach();
+      if (currentId && currentId === incogId) navBack = navBack.filter(function (x) { return x !== incogId; });
       currentId = id;
+      incogId = incog ? id : "";
+      incogPaint();
       delete chatAgent[id];   // a brand-new chat belongs to no agent (until one is picked for it)
       agentPaint();
       if (window.trayPaintNull) window.trayPaintNull();
@@ -5968,6 +5982,11 @@
   $("newChat").addEventListener("click", function () {
     if (!api) { toast("One moment, still loading."); return; }
     newChat().then(freshStart); // the chat you leave keeps working in the background
+  });
+  $("incogChat").addEventListener("click", function () {
+    if (!api) { toast("One moment, still loading."); return; }
+    if (incogId && currentId === incogId) { newChat().then(freshStart); return; }   // click again = leave incognito
+    newChat(true).then(freshStart);
   });
   /* Attach menu: Files, Photos, Folder, Link */
   (function attachMenu() {

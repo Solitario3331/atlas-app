@@ -1909,6 +1909,8 @@ class Api:
         self._close_lock = threading.Lock()
         self._restarting = False
         self._updated_to = ""                # set after an update restart: shown once as a toast
+        if not TUNER:   # an incognito chat left by a crash is deleted at the next start
+            threading.Thread(target=self._purge_incog, daemon=True).start()
 
     # ---- chats list ----
     def is_tuner(self) -> bool:
@@ -1924,6 +1926,7 @@ class Api:
         try:
             with _STORE:
                 rows = chat_store.list_sessions(CHATS_DIR, include_empty=False, with_time=True)
+            rows = [r for r in rows if not (isinstance(r, dict) and r.get("id") and _side_file(r["id"], ".incog").exists())]   # incognito: never listed
             for r in rows:   # chats that belong to an agent show its picture in the list
                 if isinstance(r, dict) and r.get("id") and _side_file(r["id"], ".agent").exists():
                     r["agent"] = _read_text(_side_file(r["id"], ".agent"))
@@ -2511,7 +2514,8 @@ class Api:
         """{chat id: snippet} for chats whose messages contain every word of the query."""
         try:
             with _STORE:
-                return chat_search.search(CHATS_DIR, str(query or "")[:200], limit=200)
+                hits = chat_search.search(CHATS_DIR, str(query or "")[:200], limit=200)
+            return {k: v for k, v in hits.items() if not _side_file(k, ".incog").exists()}
         except Exception as exc:
             _log("search_chats failed: " + repr(exc))
             return {}
@@ -2534,12 +2538,37 @@ class Api:
         """A new empty chat. Returns its id, or "" if it could not be created."""
         try:
             self._purge_empty()                  # the empty chat you leave behind is never kept
+            self._purge_incog()                  # so is an incognito chat
             with _STORE:
                 sid = chat_store.new_session(CHATS_DIR)
             return sid
         except Exception as exc:
             _log("new_session failed: " + repr(exc))
             return ""
+
+    def new_incognito(self) -> str:
+        """A chat that is never listed or searchable and is deleted (with its Claude history) once you leave it."""
+        try:
+            sid = self.new_session()
+            if sid:
+                _side_file(sid, ".incog").write_text("1", encoding="utf-8")
+            return sid
+        except Exception as exc:
+            _log("new_incognito failed: " + repr(exc))
+            return ""
+
+    def is_incognito(self, sid) -> bool:
+        return bool(sid) and _side_file(str(sid), ".incog").exists()
+
+    def _purge_incog(self, keep="") -> None:
+        """Delete every incognito chat except `keep`."""
+        try:
+            for f in CHATS_DIR.glob("*.incog"):
+                if f.stem != str(keep):
+                    self.delete_session(f.stem)
+                    _unlink(f)
+        except Exception as exc:
+            _log("purge_incog failed: " + repr(exc))
 
     def load_session(self, sid) -> dict:
         try:
@@ -2554,6 +2583,7 @@ class Api:
         right at this moment. Waiting events of that chat are dropped (the snapshot replaces them)."""
         try:
             sid = str(sid)
+            self._purge_incog(keep=sid)   # you left an incognito chat: it is gone
             with self._chats_lock:
                 st = self._chats.get(sid)
             with self._jobs_lock:
@@ -2703,8 +2733,13 @@ class Api:
                 self._jobs.pop(sid, None)
             with _STORE:
                 ok = chat_store.delete_session(CHATS_DIR, sid)
+            if _side_file(sid, ".incog").exists():   # incognito: Claude's own copy of the conversation goes too
+                cid = _read_text(_side_file(sid, ".claude")).replace("new:", "").strip()
+                if cid and re.fullmatch(r"[0-9a-fA-F-]{36}", cid):
+                    _unlink(_claude_project_dir() / (cid + ".jsonl"))
+                ok = ok or not (CHATS_DIR / (sid + ".json")).exists()
             if ok:
-                for ext in (".claude", ".summary", ".site", ".agent"):
+                for ext in (".claude", ".summary", ".site", ".agent", ".incog"):
                     _unlink(_side_file(sid, ext))
             return ok
         except Exception as exc:
@@ -5331,6 +5366,7 @@ class Api:
                     self._save_answer(sid, closed, "Note")
             self._stop_job(sid, quiet=True)
         self.term_restart()
+        self._purge_incog()   # incognito chats never outlive Atlas
         with self._srv_lock:  # website previews: free their ports
             servers, self._servers = list(self._servers.values()), {}
         srv, self._ctl_srv = self._ctl_srv, None
