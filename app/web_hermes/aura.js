@@ -180,6 +180,22 @@
     });
     return a;
   }
+  /* web addresses you type or paste: blue, clickable links in your own message */
+  function linkifyUser(el) {
+    var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), list = [], t;
+    while ((t = w.nextNode())) if (/https?:\/\//.test(t.nodeValue) && !(t.parentNode.closest && t.parentNode.closest(".u-file"))) list.push(t);
+    list.forEach(function (node) {
+      var s = node.nodeValue, re = /https?:\/\/[^\s<>"'`\]]+/g, last = 0, m, f = document.createDocumentFragment();
+      while ((m = re.exec(s))) {
+        var u = m[0].replace(/[.,;:!?)]+$/, "");
+        f.appendChild(document.createTextNode(s.slice(last, m.index)));
+        f.appendChild(linkNode(u, u));
+        last = m.index + u.length;
+      }
+      f.appendChild(document.createTextNode(s.slice(last)));
+      node.parentNode.replaceChild(f, node);
+    });
+  }
   function fileChip(path) { // a file on this PC: just its name, click to open it (like Hermes)
     var b = document.createElement("button"); b.type = "button"; b.className = "file-chip"; b.title = path;
     b.textContent = path.split(/[\\\/]/).pop();
@@ -802,7 +818,7 @@
     var b = document.createElement("div");
     b.className = "bubble" + (kind ? " " + kind : "");
     if (role === "assistant" && !kind) renderRich(b, text); else { b.textContent = text; b._raw = text; }
-    if (role === "user" && !kind) { userQuotes(b, text); userFiles(b, text); }
+    if (role === "user" && !kind) { userQuotes(b, text); userFiles(b, text); linkifyUser(b); }
     wrap.appendChild(b);
     if (!kind) { // copy button that appears on hover (Hermes style)
       var acts = document.createElement("div"); acts.className = "msg-actions";
