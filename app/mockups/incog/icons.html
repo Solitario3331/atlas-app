@@ -1,30 +1,31 @@
-<!doctype html>
-<html><head><meta charset="utf-8"><title>Incognito icons</title>
+<!doctype html><html><head><meta charset="utf-8"><title>Incognito icon</title>
 <style>
-  :root { --bg:#0f1115; --line2:#2c313a; --raised:#171a20; --hi:#e8ebf0; --text:#c9ced6; --dim:#8b93a1; }
-  * { box-sizing:border-box; margin:0; }
-  body { background:var(--bg); color:var(--hi); font:14px/1.4 "Segoe UI", system-ui, sans-serif; padding:28px; }
-  h1 { font-weight:600; font-size:13px; color:var(--dim); margin-bottom:22px; }
-  .grid { display:grid; grid-template-columns:repeat(2, 1fr); gap:26px 20px; max-width:620px; }
-  .tag { font-size:12px; color:var(--dim); margin-bottom:8px; }
-  .row { display:flex; align-items:center; gap:14px; }
-  .pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px 6px 10px; border-radius:999px; background:var(--raised); border:1px solid var(--line2); font-size:12.5px; color:var(--text); }
-  .ib { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; color:var(--hi); background:#20242c; }
-  svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
-  .pill svg { color:var(--hi); }
-</style></head>
-<body>
-<h1>Pick the icon: 1, 2, 3 or 4</h1>
-<svg width="0" height="0" style="position:absolute"><defs>
-  <symbol id="i1" viewBox="0 0 24 24"><path d="M3 12.5h18"/><path d="M5.5 12.5 7.2 6.6a1.2 1.2 0 0 1 1.5-.8l1.9.6a4.4 4.4 0 0 0 2.8 0l1.9-.6a1.2 1.2 0 0 1 1.5.8l1.7 5.9"/><circle cx="7.5" cy="17" r="2.5"/><circle cx="16.5" cy="17" r="2.5"/><path d="M10 17h4"/></symbol>
-  <symbol id="i2" viewBox="0 0 24 24"><circle cx="7" cy="14" r="3.2"/><circle cx="17" cy="14" r="3.2"/><path d="M10.2 14c1.2-.9 2.4-.9 3.6 0"/><path d="M3.8 14 5.5 8.5M20.2 14 18.5 8.5"/></symbol>
-  <symbol id="i3" viewBox="0 0 24 24"><path d="M4 9.5c0-1.4 1.1-2.5 2.5-2.5h11c1.4 0 2.5 1.1 2.5 2.5v1.5a5 5 0 0 1-5 5c-1.3 0-2.3-.7-3-1.7-.7 1-1.7 1.7-3 1.7a5 5 0 0 1-5-5z"/><path d="M7.5 10.5h2.5M14 10.5h2.5"/></symbol>
-  <symbol id="i4" viewBox="0 0 24 24"><path d="M12 3.5 5 6.2v5.3c0 4.3 3 7.6 7 9 4-1.4 7-4.7 7-9V6.2z"/><path d="M9 11.5h6"/><path d="M9.5 14.5h5"/></symbol>
-</defs></svg>
-<div class="grid">
-  <div><div class="tag">1 · hat + glasses</div><div class="row"><div class="ib"><svg><use href="#i1"/></svg></div><span class="pill"><svg><use href="#i1"/></svg>Incognito</span></div></div>
-  <div><div class="tag">2 · glasses</div><div class="row"><div class="ib"><svg><use href="#i2"/></svg></div><span class="pill"><svg><use href="#i2"/></svg>Incognito</span></div></div>
-  <div><div class="tag">3 · mask</div><div class="row"><div class="ib"><svg><use href="#i3"/></svg></div><span class="pill"><svg><use href="#i3"/></svg>Incognito</span></div></div>
-  <div><div class="tag">4 · shield</div><div class="row"><div class="ib"><svg><use href="#i4"/></svg></div><span class="pill"><svg><use href="#i4"/></svg>Incognito</span></div></div>
-</div>
-</body></html>
+body{margin:0;background:#0e0f12;color:#e6e8ee;font:14px/1.4 system-ui,Segoe UI,sans-serif;padding:34px}
+h1{font-size:20px;margin:0 0 4px}p.s{color:#8a8f99;margin:0 0 26px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;max-width:1000px}
+.c{background:#16171b;border:1px solid #26282e;border-radius:14px;padding:18px}
+.c b{display:block;margin-bottom:14px;font-size:13px;color:#a9d8ff;font-family:Consolas,monospace;letter-spacing:.08em}
+.hdr{display:flex;align-items:center;gap:10px;background:#111215;border:1px solid #23252a;border-radius:10px;padding:8px 12px}
+.hdr .t{font-weight:600;flex:1}
+.btn{width:28px;height:28px;display:grid;place-items:center;border-radius:7px;color:#8a8f99}
+.btn.on{color:#fff;background:#2a2c32}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.big{display:flex;gap:22px;justify-content:center;margin:18px 0 14px;color:#cfd3da}.big svg{width:44px;height:44px;stroke-width:1.4}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:#1d1f24;border:1px solid #33363d;font-size:12.5px}
+.pill svg{width:14px;height:14px}
+</style></head><body>
+<h1>New incognito icon</h1><p class="s">Pick one. Shown in the Chats header (normal + on), big, and in the top pill.</p>
+<div class="grid" id="g"></div>
+<script>
+var I={
+"1 · Mask":'<path d="M3 9c3-1.5 6-1.5 9 0 3-1.5 6-1.5 9 0 0 4-2 7-5 7-2 0-3-2-4-2s-2 2-4 2c-3 0-5-3-5-7z"/><path d="M7 11.5h2M15 11.5h2"/>',
+"2 · Eye off":'<path d="M3 12s3.5-6 9-6c1.6 0 3 .5 4.2 1.2M21 12s-3.5 6-9 6c-1.6 0-3-.5-4.2-1.2"/><path d="M9.9 14.1A3 3 0 0 1 14.1 9.9"/><path d="M4 20 20 4"/>',
+"3 · Dashed bubble":'<path d="M5 18.5 4 21l3.2-1.2" /><path d="M12 4a8 8 0 0 1 0 16" stroke-dasharray="2.6 2.6"/><path d="M12 4a8 8 0 0 0-7.4 11" stroke-dasharray="2.6 2.6"/>',
+"4 · Sunglasses":'<path d="M2.5 9h19"/><path d="M4 9l.6 4.2A2.4 2.4 0 0 0 7 15.3h1.6a2.4 2.4 0 0 0 2.3-1.8L11.5 11h1l.6 2.5a2.4 2.4 0 0 0 2.3 1.8H17a2.4 2.4 0 0 0 2.4-2.1L20 9"/>',
+"5 · Moon":'<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/><path d="M17 4v3M15.5 5.5h3"/>',
+"6 · Hidden spark":'<path d="M12 3v3M12 18v3M3 12h3M18 12h3" stroke-dasharray="1.5 1.8"/><path d="M12 8.5 13 11l2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1z"/>'
+};
+var g=document.getElementById('g');
+Object.keys(I).forEach(function(k){var s='<svg viewBox="0 0 24 24">'+I[k]+'</svg>';
+g.insertAdjacentHTML('beforeend','<div class="c"><b>'+k.toUpperCase()+'</b><div class="hdr"><span class="t">Chats</span><span class="btn">'+s+'</span><span class="btn on">'+s+'</span></div><div class="big">'+s+'</div><span class="pill">'+s+'Incognito chat</span></div>');});
+</script></body></html>
