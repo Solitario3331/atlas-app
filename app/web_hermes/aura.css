@@ -24,7 +24,7 @@
   --hi: #F4F4F6; --text: #E1E2E6; --mute: #A9ABB3; --dim: #84868F; --faint: #4C4E56;
   --acc: #8088FA; --acc-hover: #939AFB; --on-acc: #0E0F12; --acc-soft: rgba(128,136,250,.14); --acc-text: #A4AAFF;
   --send-idle: #26282D; --send-idle-ink: #84868F;
-  --nous: #5B68FF; --link: #A4AAFF; --focus: #8088FA; --ok: #6CC596;
+  --nous: #5B68FF; --link: #4DA3FF; --focus: #8088FA; --ok: #6CC596;
   --danger: #F2706B; --danger-hover: #FF8A85; --danger-soft: rgba(242,112,107,.10); --danger-line: rgba(242,112,107,.35);
   --shadow: 0 18px 50px rgba(0,0,0,.55), 0 2px 8px rgba(0,0,0,.35), 0 0 0 1px rgba(255,255,255,.06);
   --shadow-md: 0 8px 24px rgba(0,0,0,.35), 0 0 0 1px rgba(255,255,255,.05);
@@ -54,7 +54,7 @@
   --hi: #151513; --text: #23221F; --mute: #4A4843; --dim: #696760; --faint: #AEAAA2;
   --acc: #3D4FD6; --acc-hover: #3142C0; --on-acc: #FFFFFF; --acc-soft: rgba(61,79,214,.10); --acc-text: #3142C0;
   --send-idle: #E2DFD9; --send-idle-ink: #7A766E;
-  --nous: #2B3FE0; --link: #2D4AB8; --focus: #3D4FD6; --ok: #2E8A5E;
+  --nous: #2B3FE0; --link: #0B63CE; --focus: #3D4FD6; --ok: #2E8A5E;
   --danger: #B42318; --danger-hover: #951B12; --danger-soft: rgba(180,35,24,.07); --danger-line: rgba(180,35,24,.30);
   --shadow: 0 18px 48px rgba(40,32,20,.13), 0 2px 8px rgba(40,32,20,.06), 0 0 0 1px rgba(30,24,16,.07);
   --shadow-md: 0 8px 24px rgba(40,32,20,.10), 0 0 0 1px rgba(30,24,16,.07);
@@ -74,7 +74,7 @@
     --hi: #151513; --text: #23221F; --mute: #4A4843; --dim: #696760; --faint: #AEAAA2;
     --acc: #3D4FD6; --acc-hover: #3142C0; --on-acc: #FFFFFF; --acc-soft: rgba(61,79,214,.10); --acc-text: #3142C0;
     --send-idle: #E2DFD9; --send-idle-ink: #7A766E;
-    --nous: #2B3FE0; --link: #2D4AB8; --focus: #3D4FD6; --ok: #2E8A5E;
+    --nous: #2B3FE0; --link: #0B63CE; --focus: #3D4FD6; --ok: #2E8A5E;
     --danger: #B42318; --danger-hover: #951B12; --danger-soft: rgba(180,35,24,.07); --danger-line: rgba(180,35,24,.30);
     --shadow: 0 18px 48px rgba(40,32,20,.13), 0 2px 8px rgba(40,32,20,.06), 0 0 0 1px rgba(30,24,16,.07);
     --shadow-md: 0 8px 24px rgba(40,32,20,.10), 0 0 0 1px rgba(30,24,16,.07);
@@ -303,8 +303,7 @@ body.sb-hidden #rail { border-right: 1px solid var(--line); }
 .bubble > h3:not(:first-child), .bubble > h4:not(:first-child), .bubble > h5:not(:first-child), .bubble > h6:not(:first-child) { margin-top: 1.3em; }
 .bubble h3 { font-size: 1.14em; } .bubble h4 { font-size: 1.06em; } .bubble h5, .bubble h6 { font-size: 1em; }
 .bubble strong { font-weight: 600; color: var(--hi); }
-.bubble a { color: var(--link); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.bubble a:hover { color: var(--nous); }
+.bubble a { color: var(--link); text-decoration: underline; text-decoration-color: var(--link); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 .bubble :not(pre) > code { font-family: var(--mono); font-size: .86em; padding: .12em .38em; border-radius: 5px; background: var(--code-bg); border: 1px solid var(--line); color: var(--hi); }
 
 /* code blocks: header bar with language + copy */
@@ -944,7 +943,7 @@ body.calm .upd-bar i { width: 100%; opacity: .5; }
 .msg.user .bubble { padding: 8px 14px; border-radius: 14px; border-bottom-right-radius: 6px; }
 .msg-actions button { height: 26px; min-width: 26px; font-size: 12px; }
 .msg-actions button:active { background: var(--active); }
-.bubble a:hover { color: var(--acc-hover); }
+.bubble a:hover { color: color-mix(in srgb, var(--link) 75%, #fff); text-decoration-color: currentColor; }
 .bubble blockquote { padding-left: 14px; border-left: 2px solid var(--line3); color: var(--mute); }
 .bubble hr { border: 0; border-top: 1px solid var(--line2); }
 .code-bar { height: 34px; font-size: 11.5px; letter-spacing: 0; }
