@@ -528,6 +528,8 @@ def fetch(url, dest, sha, size, step, cancelled) -> None:
 
 # ---------- the engine ----------
 class Engine:
+    whole_files = False      # True = models cut into several files are left out (remote_engine.py)
+
     def __init__(self, home=HOME, log=lambda m: None, use_ollama_models=True):
         self.home, self.log, self.use_ollama = Path(home), log, use_ollama_models
         self.lock = threading.Condition(threading.RLock())
@@ -1011,7 +1013,7 @@ class Engine:
                     self._pages.clear()
                 self._pages[repo] = d = {"id": d["id"], "sha": d["sha"], "gated": d.get("gated"), "siblings": d.get("siblings"),
                                          "gguf": {k: (d.get("gguf") or {}).get(k) for k in ("total", "architecture")}}
-            files = pick_files(d.get("siblings"), hw["vram"], hw["ram"], int(d["gguf"].get("total") or 0))
+            files = pick_files([s for s in d.get("siblings") or [] if not (self.whole_files and re.search(r"-\d{5}-of-\d+", str(s.get("rfilename"))))], hw["vram"], hw["ram"], int(d["gguf"].get("total") or 0))
             if not files or d.get("gated"):
                 return None
             size, arch, jid = sum(f[2] for f in files), str(d["gguf"].get("architecture") or ""), "hf:" + d["id"]

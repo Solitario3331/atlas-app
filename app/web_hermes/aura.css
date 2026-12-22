@@ -3254,3 +3254,9 @@ body.drag #dropOver { display: grid; }
 
 .mode-get.alone { margin-top: 0; border-top: 0; }
 :root.is-light .ag-catbar .ag-tab:not(.on) { color: var(--mute); }
+
+/* ---------- a working chat moves calmly ---------- */
+#messages:has(> .hw.live) { overflow-anchor: none; }
+.hw-say.msg p { margin-bottom: 0; }
+.hw-say.msg .bubble { font-size: var(--fs-base); }
+@media (prefers-reduced-motion: no-preference) { .hw.live .hw-row.fresh { animation: hwFresh .22s ease-out; } @keyframes hwFresh { from { opacity: 0; } } }

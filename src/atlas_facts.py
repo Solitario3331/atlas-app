@@ -15,11 +15,32 @@ def models_dir() -> str:
     return str(Path(chosen or home / "models"))
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def remote_pc() -> str:
+    """What the PC is called whose graphics card runs the models ("" = models run on this PC)."""
+    if not (ROOT / "ollama_url.txt").exists():
+        return ""
+    try:
+        return str(json.loads((ROOT / "remote_pc.json").read_text(encoding="utf-8")).get("pc") or "") or "the other PC"
+    except (OSError, ValueError, AttributeError):
+        return "the other PC"
+
+
 def text(local=True) -> str:
     """local=False: a copy of Atlas without models on the PC."""
     out = ("ABOUT ATLAS (facts, for when the user asks what Atlas can do or how; when they say \"here\" or \"on Atlas\" they mean this app;"
            " do not bring it up unprompted): ")
-    if local:
+    pc = remote_pc() if local else ""
+    if pc:
+        out += ("LOCAL MODELS: here they run on " + pc + " (its graphics card, over the home Wi-Fi), not on this PC; that PC must be on. Nothing has to be"
+                " installed on this PC for them. To get a model: open the model menu (the button in the message box), type any name in its search box,"
+                " press the round download arrow (Get) next to the model, and keep Atlas open while it downloads to " + pc + ". The same is in"
+                " Settings > Local models: a search over Hugging Face (any free chat model in the GGUF format; a pasted link works too) where each"
+                " result says how it fits " + pc + ". A downloaded model appears in the model menu; models downloaded here can be deleted there again."
+                " \"Uncensored\" models are hidden in the search until the user turns them on in Settings > Local models. ")
+    elif local:
         out += ("LOCAL MODELS: Atlas runs models on this PC with its OWN built-in engine (llama.cpp). Ollama, LM Studio or any other program"
                 " is NOT needed, so never tell the user to install one or to run `ollama pull`; models they already have in Ollama also show up."
                 " To get a model: open the model menu (the button in the message box), type any name in its search box, press the round download arrow (Get) next to the model, and keep Atlas open while it downloads. The same is in Settings > Local models, with more: \"Set up the best model for this PC\" (one click), a search over"

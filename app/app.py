@@ -46,6 +46,7 @@ import chat_store
 import live_state
 import no_window
 import engine as local_engine
+import remote_engine
 import ollama_addr
 import updater
 from aura_events import Translator
@@ -1832,6 +1833,7 @@ def _local_label(name) -> str:
     known = next((c["label"] for c in local_engine.CATALOG if c["id"] == str(name)), "")
     if known:
         return known
+    name = re.sub(r":[^:]*\.gguf$", "", str(name), flags=re.I)   # a version named after its file
     short = re.sub(r":(latest|(i1-)?(UD-)?I?Q\d\w*|B?F(16|32))$", "", str(name).split("/")[-1], flags=re.I)
     short = re.sub(r"[-_.]gguf$", "", short, flags=re.I)
     return (short.replace("-", " ") if ":" not in short and re.search("[A-Z]", short) else short)[:60]
@@ -6670,9 +6672,13 @@ def _read_ollama_url() -> None:
 
 
 def _start_engine():
-    """Atlas's own engine for local models. Not on copies without local models, and not when another PC does that work."""
-    if TUNER or CLOUD_ONLY or os.environ.get("ATLAS_ENGINE") == "off" or (ROOT / "ollama_url.txt").exists():
+    """Atlas's own engine for local models. Not on copies without local models. When another PC does that work
+    (ollama_url.txt), models are searched here but downloaded to and run on that PC."""
+    if TUNER or CLOUD_ONLY or os.environ.get("ATLAS_ENGINE") == "off":
         return None
+    if (ROOT / "ollama_url.txt").exists():
+        url = os.environ.get("OLLAMA_URL", "")
+        return remote_engine.RemoteEngine(url, ROOT / "remote_pc.json", log=_log) if url else None
     try:
         eng = local_engine.Engine(log=_log)
 
