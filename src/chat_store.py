@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -70,6 +71,17 @@ def new_session(d) -> str:
     return sid
 
 
+def ensure_session(d, sid: str) -> bool:
+    """Make sure chat `sid` exists (an empty chat that was cleaned up while it was still open on screen).
+    Returns True if it had to be made again."""
+    _validate_sid(sid)
+    if _path(_dir(d), sid).exists():
+        return False
+    now = _now_ns()
+    _write(d, sid, {"id": sid, "title": "New chat", "messages": [], "created": now, "updated": now})
+    return True
+
+
 def add_message(d, sid: str, role: str, text: str) -> None:
     _validate_sid(sid)
     if role not in ("user", "assistant"):
@@ -77,7 +89,7 @@ def add_message(d, sid: str, role: str, text: str) -> None:
     data = _read(d, sid)
     data["messages"].append({"role": role, "text": text})
     if data["title"] == "New chat" and role == "user":
-        stripped = text.strip()
+        stripped = re.sub(r"<pasted_text>\n.*?\n</pasted_text>", "", text, flags=re.S).strip() or ("Pasted text" if "<pasted_text>" in text else "")
         if stripped:
             data["title"] = stripped[:40]
     data["updated"] = _now_ns()
@@ -162,7 +174,14 @@ def set_project(d, sid: str, name) -> str:
 def delete_session(d, sid: str) -> bool:
     _validate_sid(sid)
     p = _path(d, sid)
-    if p.exists():
-        p.unlink()
-        return True
+    for attempt in range(5):
+        try:
+            p.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except PermissionError:  # another program has it open for a moment
+            if attempt == 4:
+                raise
+            time.sleep(0.05)
     return False

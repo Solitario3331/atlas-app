@@ -119,13 +119,14 @@
 
   var G_CLAUDE = "Anthropic", G_PC = "Local";
   var MODES = [
-    { id: "atlas", label: "Atlas", full: "Atlas", tip: "Sonnet 5.5 plus Qwen on this PC, the all-round helper", group: "Atlas" },
-    { id: "fable", label: "Fable 5.2", full: "Claude Fable 5.2", tip: "Newest and strongest, for the hardest work", group: G_CLAUDE },
-    { id: "opus", label: "Opus 5.5", full: "Claude Opus 5.5", tip: "Deep and careful, for big jobs", group: G_CLAUDE },
-    { id: "claude", label: "Sonnet 5.5", full: "Claude Sonnet 5.5", tip: "Smart and quick, the everyday choice", group: G_CLAUDE },
-    { id: "auto", label: "Haiku 5.5", full: "Claude Haiku 5.5", tip: "Fastest, for light tasks (no thinking)", group: G_CLAUDE },
+    { id: "atlas", label: "Atlas", full: "Atlas", tip: "Sonnet 5.6 plus Qwen on this PC, the all-round helper", group: "Atlas" },
+    { id: "fable", label: "Fable 5.2", tip: "Strongest, for the hardest work", group: G_CLAUDE },
+    { id: "opus", label: "Opus 5.6", tip: "Deep and careful, for big jobs", group: G_CLAUDE },
+    { id: "claude", label: "Sonnet 5.6", tip: "Smart and quick, the everyday choice", group: G_CLAUDE },
+    { id: "auto", label: "Haiku 5.5", tip: "Fastest, for light tasks (no thinking)", group: G_CLAUDE },
     { id: "qwen", label: "Qwen 3.8", tip: "Runs on this PC, free and private", group: G_PC }
   ];
+  var modelPc = "this PC";   // or the name of the PC that runs the local models
   var mode = "atlas";
   function isChatMode(m) { return m === "atlas" || m === "claude" || m === "auto" || m === "opus" || m === "fable"; } // Claude chats stream; the others run as jobs
   function isOlMode(m) { return String(m).indexOf("ol:") === 0; }                    // another model installed on this PC (Ollama)
@@ -139,6 +140,10 @@
   function toast(text) {
     var t = $("toast");
     t.textContent = text;
+    var box = $("composerWrap"), r = box && !document.querySelector(".modal-back") ? box.getBoundingClientRect() : null;   // just above the typing box, never on it
+    var up = $("toBottom") && $("toBottom").classList.contains("show") ? 44 : 0;
+    t.style.bottom = r && r.height ? Math.round(window.innerHeight - r.top + 10 + up) + "px" : "";
+    t.style.left = r && r.width ? Math.round(r.left + r.width / 2) + "px" : "";
     t.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.classList.remove("show"); }, 3500);
@@ -147,16 +152,70 @@
   /* Scrolling: follow new text only while the user is at the bottom. */
   var stick = true;
   messagesEl.addEventListener("scroll", function () { /* follow new text only while you are (almost) at the bottom */
+    if (glide.raf) return;   // our own gliding is not you scrolling away
     stick = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 32;
   }, { passive: true });
   messagesEl.addEventListener("wheel", function (e) { if (e.deltaY < 0) stick = false; }, { passive: true }); /* scrolling up = stop following at once */
   messagesEl.addEventListener("touchmove", function () { stick = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 32; }, { passive: true });
-  function scrollDown(force) {
-    if (force || stick) { messagesEl.scrollTop = messagesEl.scrollHeight; stick = true; }
+  var glide = { raf: 0, el: null, until: 0 };   // until: also a moment after the answer is done
+  function glideStop() { if (glide.raf) { cancelAnimationFrame(glide.raf); glide.raf = 0; } }
+  function glideGoal() { // the end, but never past the start of the text being followed
+    var end = messagesEl.scrollHeight - messagesEl.clientHeight, el = glide.el;
+    if (!el || !el.isConnected) return end;
+    var box = (el.closest && el.closest(".msg")) || el;
+    return Math.min(end, messagesEl.scrollTop + (box.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top) - 16);
   }
+  function glideOn(el) { // move to the end in small steps, instead of a jump for every new line
+    glide.el = el || (glide.raf ? glide.el : null);
+    if (glide.raf) return;
+    (function step() {
+      glide.raf = 0;
+      if (!stick) return;
+      var d = glideGoal() - messagesEl.scrollTop;
+      if (d < 1) { if (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight >= 32) stick = false; return; }   // its first line is at the top: stay there to read
+      messagesEl.scrollTop += d > 900 ? d : Math.max(1, Math.min(d * .2, Math.max(11, d * .1)));
+      glide.raf = requestAnimationFrame(step);
+    })();
+  }
+  ["pointerdown", "touchstart"].forEach(function (ev) { messagesEl.addEventListener(ev, glideStop, { passive: true }); });
+  document.addEventListener("keydown", function (e) { if (/^(PageUp|Home|ArrowUp)$/.test(e.key)) glideStop(); }, true);
+  function scrollDown(force) {
+    if (!force && stick && (busy || Date.now() < glide.until) && !calmMotion && !document.hidden) { glideOn(null); return; }
+    if (force || stick) { glideStop(); messagesEl.scrollTop = messagesEl.scrollHeight; stick = true; }
+  }
+  /* Something in the running work changes place (steps fold, a line goes away): everything slides to its new place. */
+  function flipFrom(el, dy) {
+    if (calmMotion || document.hidden || !el || !el.animate || Math.abs(dy) < 1.5 || Math.abs(dy) > 700) return;
+    el._flip = el.animate([{ transform: "translateY(" + dy + "px)" }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(.3,.3,.2,1)" });
+  }
+  function calmly(change) {
+    if (calmMotion || document.hidden) return change();
+    var els = Array.prototype.slice.call(messagesEl.children, -14);
+    messagesEl.querySelectorAll(".hw.live > .hw-body > *, .hw.live .hw-grp.now > .hw-gbody > *").forEach(function (e) { els.push(e); });
+    var was = els.map(function (e) { var b = e.getBoundingClientRect(); return b.height ? b.top : null; });
+    var out = change(), moved = new Map();
+    els.forEach(function (e) { if (e._flip) { e._flip.cancel(); e._flip = null; } });
+    var now = els.map(function (e) { var b = e.isConnected ? e.getBoundingClientRect() : null; return b && b.height ? b.top : null; });
+    els.forEach(function (e, i) { if (was[i] !== null && now[i] !== null) moved.set(e, was[i] - now[i]); });
+    moved.forEach(function (dy, e) { // a part inside something that slides already comes along with it
+      var p = e.parentNode; while (p && p !== messagesEl && !moved.has(p)) p = p.parentNode;
+      flipFrom(e, dy - (p && moved.has(p) && Math.abs(moved.get(p)) <= 700 ? moved.get(p) : 0));
+    });
+    return out;
+  }
+  var settleUntil = 0;   // just after opening a chat its pictures still load and make it taller
+  var settleTimer = 0;
+  function settle() { // hold the end in view until everything has its final height, or you touch the chat
+    clearInterval(settleTimer); settleUntil = Date.now() + 6000;
+    settleTimer = setInterval(function () { if (busy || Date.now() > settleUntil) clearInterval(settleTimer); else scrollDown(true); }, 120);
+  }
+  ["wheel", "pointerdown", "touchstart"].forEach(function (ev) { messagesEl.addEventListener(ev, function () { settleUntil = 0; }, { passive: true }); });
+  document.addEventListener("keydown", function (e) { if (/^(Page|Home|End|Arrow)/.test(e.key)) settleUntil = 0; }, true);
+  if (window.ResizeObserver) new ResizeObserver(function () { if (stick && !busy) scrollDown(); }).observe(messagesEl);   // side panel, window or message box changed size: the end stays in view
   /* Following an answer: keep scrolling while it is short, but never past its START, so you can read it from the top. */
   function followAnswer(el) {
     if (!stick || !el) return;
+    if ((busy || Date.now() < glide.until) && !calmMotion && !document.hidden) { glideOn(el); return; }
     var box = (el.closest && el.closest(".msg")) || el;
     var bottom = messagesEl.scrollHeight - messagesEl.clientHeight;
     var topLimit = messagesEl.scrollTop + (box.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top) - 16;
@@ -180,6 +239,22 @@
     });
     return a;
   }
+  /* web addresses you type or paste: blue, clickable links in your own message */
+  function linkifyUser(el) {
+    var w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), list = [], t;
+    while ((t = w.nextNode())) if (/https?:\/\//.test(t.nodeValue) && !(t.parentNode.closest && t.parentNode.closest(".u-file"))) list.push(t);
+    list.forEach(function (node) {
+      var s = node.nodeValue, re = /https?:\/\/[^\s<>"'`\]]+/g, last = 0, m, f = document.createDocumentFragment();
+      while ((m = re.exec(s))) {
+        var u = m[0].replace(/[.,;:!?)]+$/, "");
+        f.appendChild(document.createTextNode(s.slice(last, m.index)));
+        f.appendChild(linkNode(u, u));
+        last = m.index + u.length;
+      }
+      f.appendChild(document.createTextNode(s.slice(last)));
+      node.parentNode.replaceChild(f, node);
+    });
+  }
   function fileChip(path) { // a file on this PC: just its name, click to open it (like Hermes)
     var b = document.createElement("button"); b.type = "button"; b.className = "file-chip"; b.title = path;
     b.textContent = path.split(/[\\\/]/).pop();
@@ -192,12 +267,17 @@
     return b;
   }
   function addInline(el, s) {
-    var re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"'`\]]+)/g, last = 0, m, n, t;
+    var re = /(`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|(?<![\w*\\])\*(?![\s*.])[^*\n]*[^\s*]\*(?!\w|\*|\.\w)|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"'`\]]+)/g, last = 0, m, n, t;
     while ((m = re.exec(s))) {
       addText(el, s.slice(last, m.index));
       t = m[0];
       if (t.charAt(0) === "`") { n = /^`[A-Za-z]:[\\\/][^*?"<>|`]+\.\w{1,8}`$/.test(t) ? fileChip(t.slice(1, -1)) : document.createElement("code"); if (n.tagName === "CODE") n.textContent = t.slice(1, -1); }
-      else if (t.charAt(0) === "*") { n = document.createElement("strong"); n.textContent = t.slice(2, -2); }
+      else if (t.charAt(0) === "*" || t.charAt(0) === "~") { // ***both***, **bold**, *italic*, ~~struck~~; code and links inside keep working
+        var k3 = /^\*{0,3}/.exec(t)[0].length, cut = k3 || 2;
+        n = document.createElement(k3 === 0 ? "s" : k3 === 1 ? "em" : "strong");
+        var inn = n; if (k3 === 3) { inn = document.createElement("em"); n.appendChild(inn); }
+        addInline(inn, t.slice(cut, -cut));
+      }
       else if (t.charAt(0) === "[") { var k = t.indexOf("]("); n = linkNode(t.slice(1, k), t.slice(k + 2, -1)); }
       else { // bare address: keep sentence punctuation outside the link
         var tail = /[.,;:!?)]+$/.exec(t); tail = tail ? tail[0] : "";
@@ -242,6 +322,160 @@
     });
     return btn;
   }
+  /* ---------- syntax colours (no library; text is only ever put in as text, never as HTML) ---------- */
+  var HL_ALIAS = { py: "py", python: "py", js: "js", javascript: "js", jsx: "js", ts: "js", typescript: "js", tsx: "js", java: "c", c: "c", cpp: "c", "c++": "c", cs: "c", csharp: "c", "c#": "c",
+    go: "c", rust: "rs", rs: "rs", php: "c", kotlin: "c", swift: "c", sh: "sh", bash: "sh", shell: "sh", zsh: "sh", powershell: "ps", ps1: "ps", pwsh: "ps", yaml: "sh", yml: "sh", toml: "sh",
+    ruby: "sh", rb: "sh", ini: "sh", sql: "sql", css: "css", scss: "css", html: "html", xml: "html", svg: "html", json: "json", bat: "bat", cmd: "bat", batch: "bat" };
+  var HL_WORDS = {
+    py: "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield self",
+    js: "async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof interface let new null of return static super switch this throw true try type typeof undefined var void while yield",
+    c: "abstract auto bool break case catch char class const continue default defer do double else enum export extends false final float for func fun go goto if implements import in int interface long namespace new null nil override package private protected public return short signed sizeof static string struct switch this throw true try typedef using var val void while echo function",
+    rs: "as async await break const continue crate else enum false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while",
+    sh: "if then else elif fi for while do done case esac function in return export local echo exit true false null yes no def end class module require",
+    ps: "if else elseif foreach for while do switch function param return try catch finally throw break continue in begin process end",
+    sql: "select from where insert into values update set delete create table alter drop join left right inner outer on group by order having limit offset as and or not null is in like distinct union primary key foreign references index view count sum avg min max desc asc",
+    css: "", html: "", json: "true false null", bat: "echo off set if else for in do goto call exit not exist setlocal endlocal start"
+  };
+  function hlRegex(l) {
+    var com = l === "py" || l === "sh" ? "(?<![\\w$\\\\{&])#.*" : l === "ps" ? "<#[\\s\\S]*?(?:#>|$)|(?<![\\w$`])#.*"
+      : l === "js" || l === "c" || l === "rs" ? "\\/\\*[\\s\\S]*?(?:\\*\\/|$(?![\\s\\S]))|(?<![:\\\\])\\/\\/.*"
+      : l === "css" ? "\\/\\*[\\s\\S]*?(?:\\*\\/|$(?![\\s\\S]))" : l === "sql" ? "--.*|\\/\\*[\\s\\S]*?\\*\\/" : l === "html" ? "<!--[\\s\\S]*?(?:-->|$(?![\\s\\S]))"
+      : l === "bat" ? "^[ \\t]*(?:::|[Rr][Ee][Mm]\\b).*" : "(?!)";
+    var dq = '"(?:\\\\.|[^"\\\\\\n])*(?:"|$)', sq = "'(?:\\\\.|[^'\\\\\\n])*(?:'|$)";
+    var str = l === "html" ? '(?<==[ \\t]*)(?:"[^"\\n]*"|\'[^\'\\n]*\')' : l === "rs" || l === "json" ? dq
+      : (l === "py" ? '"""[\\s\\S]*?(?:"""|$(?![\\s\\S]))|\'\'\'[\\s\\S]*?(?:\'\'\'|$(?![\\s\\S]))|' : "") + dq + "|" + sq + (l === "js" ? "|`(?:\\\\.|[^`\\\\])*(?:`|$(?![\\s\\S]))" : "");
+    var word = l === "html" ? "<\\/?[A-Za-z][\\w:-]*|\\/?>" : l === "css" || l === "ps" || l === "sh" || l === "bat" ? "[A-Za-z_][\\w-]*" : "[A-Za-z_$][\\w$]*";
+    return new RegExp("(" + com + ")|(" + str + ")|(\\b(?:0x[0-9a-fA-F]+|\\d[\\d_]*(?:\\.\\d+)?)(?:px|em|rem|ms|s|%)?(?![\\w]))|(" + word + ")", "gm");
+  }
+  function paintCode(el, code, lang) {
+    var l = HL_ALIAS[String(lang || "").toLowerCase()];
+    if (!l || code.length > 30000) { el.textContent = code; return; }
+    var words = {}; HL_WORDS[l].split(" ").forEach(function (w) { if (w) words["=" + w] = 1; });
+    var re = hlRegex(l), last = 0, m;
+    function put(cls, text) { var s = document.createElement("span"); s.className = cls; s.textContent = text; el.appendChild(s); }
+    while ((m = re.exec(code))) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      var cls = null;
+      if (m[1]) cls = "hl-c";
+      else if (m[2]) cls = l === "json" && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 20)) ? "hl-f" : "hl-s";
+      else if (m[3]) cls = l === "html" ? null : "hl-n";
+      else if (l === "html") cls = "hl-k";
+      else {
+        var w = l === "sql" || l === "ps" || l === "bat" ? m[4].toLowerCase() : m[4];
+        if (words["=" + w]) cls = "hl-k";
+        else if (code.charAt(re.lastIndex) === "(" || (l === "ps" && /^[A-Z][a-z]+-[A-Z]\w+$/.test(m[4])) || (l === "css" && /^\s*:/.test(code.slice(re.lastIndex, re.lastIndex + 4)))) cls = "hl-f";
+      }
+      if (!cls) continue;
+      if (m.index > last) el.appendChild(document.createTextNode(code.slice(last, m.index)));
+      put(cls, m[0]); last = re.lastIndex;
+    }
+    if (last < code.length) el.appendChild(document.createTextNode(code.slice(last)));
+  }
+  /* ---------- result cards: a ```bars block is drawn as bars ---------- */
+  function barValue(v) {
+    var m = /(-?)\s*([$€£]?)\s*(\d[\d., ]*)\s*([KMGTP]i?[Bb]\b|[KkMB]\b)?/.exec(v);
+    if (!m) return null;
+    var d = m[3].replace(/ /g, "");
+    d = /^\d+,\d{1,2}$/.test(d) ? d.replace(",", ".") : d.replace(/,/g, "");
+    var n = parseFloat(d); if (!isFinite(n)) return null;
+    var u = (m[4] || "").toUpperCase().replace("I", "");
+    var mult = { KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776, PB: 1125899906842624, K: 1e3, M: 1e6, B: 1e9 }[u] || 1;
+    return m[1] ? 0 : n * mult;
+  }
+  function barsBlock(lines) {
+    var title = "", rows = [];
+    lines.forEach(function (line) {
+      var t = line.trim().replace(/\*\*/g, "").replace(/^\|/, "").replace(/\|$/, "").trim(); if (!t) return;
+      var k = t.lastIndexOf("|");
+      if (k < 0) { if (!rows.length && !title) title = t.replace(/^#+\s*/, ""); return; }
+      var label = t.slice(0, k).replace(/\|\s*$/, "").trim(), val = t.slice(k + 1).trim(), n = barValue(val);
+      if (label && n != null) rows.push({ label: label, val: val, n: n });
+    });
+    if (!rows.length) return null;
+    var max = Math.max.apply(null, rows.map(function (r) { return r.n; })) || 1;
+    var card = document.createElement("div"); card.className = "bars";
+    if (title) { var h = document.createElement("div"); h.className = "bars-title"; h.textContent = title; card.appendChild(h); }
+    rows.forEach(function (r) {
+      var row = document.createElement("div"); row.className = "bars-row";
+      var a = document.createElement("span"); a.className = "bars-label"; a.textContent = r.label; a.title = r.label;
+      var track = document.createElement("span"); track.className = "bars-track";
+      var fill = document.createElement("i"); fill.style.width = (r.n ? Math.max(2, r.n / max * 100) : 0) + "%"; track.appendChild(fill);
+      var v = document.createElement("span"); v.className = "bars-val"; v.textContent = r.val;
+      row.appendChild(a); row.appendChild(track); row.appendChild(v); card.appendChild(row);
+    });
+    return card;
+  }
+  /* ---------- picture row: two or more pictures next to each other become a neat grid ---------- */
+  function groupPictures(root) {
+    var run = [], kids = Array.prototype.slice.call(root.childNodes);
+    function flush() {
+      if (run.length > 1) {
+        var row = document.createElement("div"); row.className = "pic-row" + (run.length === 2 || run.length === 4 ? " two" : "");
+        root.insertBefore(row, run[0]);
+        run.forEach(function (n) { row.appendChild(n); });
+      }
+      run = [];
+    }
+    kids.forEach(function (n) { if (n.classList && n.classList.contains("media-card") && n.classList.contains("is-pic")) run.push(n); else flush(); });
+    flush();
+  }
+  /* ---------- changes view: what an answer changed in your files (removed red, added green) ---------- */
+  function changesBlock(files, undone) {
+    var wrap = document.createElement("div"); wrap.className = "changes" + (undone ? " undone" : "");
+    var SHORT = 10;
+    files.forEach(function (f, i) {
+      var box = document.createElement("div"); box.className = "diff";
+      var head = document.createElement("button"); head.type = "button"; head.className = "diff-head"; head.title = f.path;
+      head.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/></svg>';
+      var what = f.kind === "other" ? (f.was === "new" ? "new file" : f.was === "removed" ? "removed" : "changed") + " (not shown here)"
+        : f.kind === "new" ? "new file, " + f.n + " line" + (f.n === 1 ? "" : "s")
+        : f.kind === "removed" ? "removed" : f.n + " line" + (f.n === 1 ? "" : "s") + " changed";
+      var name = document.createElement("span"); name.className = "diff-name"; name.textContent = f.name;
+      var info = document.createElement("span"); info.className = "diff-info"; info.textContent = what + (undone ? " · undone" : "");
+      head.appendChild(name); head.appendChild(info); box.appendChild(head);
+      var rows = f.rows || [];
+      if (rows.length) {
+        var body = document.createElement("div"); body.className = "diff-body";
+        var all = false;
+        var more = document.createElement("button"); more.type = "button"; more.className = "diff-more";
+        var paint = function () {
+          body.textContent = "";
+          (all ? rows : rows.slice(0, SHORT)).forEach(function (r) {
+            var d = document.createElement("div"); d.className = "diff-line " + r[0];
+            d.textContent = r[0] === "gap" ? "⋯" : (r[0] === "del" ? "− " : r[0] === "add" ? "+ " : "  ") + r[1];
+            body.appendChild(d);
+          });
+          if (all && f.more) { var x = document.createElement("div"); x.className = "diff-line gap"; x.textContent = f.more + " more lines in the file"; body.appendChild(x); }
+          more.textContent = all ? "Show less" : "Show " + (rows.length - SHORT) + " more lines";
+        };
+        more.addEventListener("click", function () { all = !all; paint(); });
+        paint();
+        box.appendChild(body);
+        if (rows.length > SHORT) box.appendChild(more);
+        head.setAttribute("aria-expanded", "true");
+        // new files and everything after the second file start closed
+        if (f.kind === "new" || i > 1) { box.classList.add("shut"); head.setAttribute("aria-expanded", "false"); }
+        head.addEventListener("click", function () { var shut = box.classList.toggle("shut"); head.setAttribute("aria-expanded", shut ? "false" : "true"); });
+      } else head.disabled = true;
+      wrap.appendChild(box);
+    });
+    return wrap;
+  }
+  function changesRestore(sid) { // a reopened chat: put each turn's changes back under its answer
+    if (!api || !api.chat_changes) return;
+    api.chat_changes(sid).then(function (list) {
+      if (sid !== currentId || !list) return;
+      var users = messagesEl.querySelectorAll(".msg.user"), last = {};
+      list.forEach(function (c) { last[c.n] = c; });
+      Object.keys(last).forEach(function (n) {
+        var u = users[n]; if (!u) return;
+        var next = users[+n + 1] || null, at = u.nextElementSibling;
+        while (at && at !== next) { if (at.classList.contains("changes")) return; at = at.nextElementSibling; }
+        messagesEl.insertBefore(changesBlock(last[n].files, last[n].undone), next);
+      });
+      scrollDown();   // it arrives after the first scroll: stay at the bottom
+    }).catch(function () {});
+  }
   function codeBlock(code, lang) {
     var wrap = document.createElement("div"); wrap.className = "code";
     var bar = document.createElement("div"); bar.className = "code-bar";
@@ -249,7 +483,7 @@
     var btn = copyButton("copy", "Copy code", "Copy", function () { return code; });
     bar.appendChild(l); bar.appendChild(btn);
     var pre = document.createElement("pre"), c = document.createElement("code");
-    c.textContent = code;
+    paintCode(c, code, lang);
     pre.appendChild(c);
     wrap.appendChild(bar); wrap.appendChild(pre);
     return wrap;
@@ -261,7 +495,7 @@
       b.addEventListener("click", function () {
         if (wrap.classList.contains("done") || busy) return;
         wrap.classList.add("done"); b.classList.add("picked");
-        input.value = o; input.dispatchEvent(new Event("input")); send();
+        sendAs(o);
       });
       wrap.appendChild(b);
     });
@@ -305,11 +539,30 @@
       else if (e.key === "+" || e.key === "=") zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2);
       else if (e.key === "-") zoomAt(0.8, window.innerWidth / 2, window.innerHeight / 2);
       else if (e.key === "0") fitIt();
+      else if (e.key === "ArrowLeft" && pics.length > 1) { e.preventDefault(); e.stopPropagation(); go(-1); }
+      else if (e.key === "ArrowRight" && pics.length > 1) { e.preventDefault(); e.stopPropagation(); go(1); }
     }
     mk("+", "Zoom in", function () { zoomAt(1.25, window.innerWidth / 2, window.innerHeight / 2); });
     mk("−", "Zoom out", function () { zoomAt(0.8, window.innerWidth / 2, window.innerHeight / 2); });
     mk("Fit", "Fit to window", fitIt);
     mk("100%", "Actual size", function () { scale = 1; tx = 0; ty = 0; apply(); });
+    var here = null;
+    Array.prototype.forEach.call(document.querySelectorAll("#messages .media-card.is-pic img.media-el"), function (x) { if (!here && x.getAttribute("src") === url) here = x.closest(".bubble"); });
+    var pics = here ? Array.prototype.map.call(here.querySelectorAll(".media-card.is-pic img.media-el"), function (x) { return x.getAttribute("src"); }) : [];
+    var at = pics.indexOf(url), count = null;
+    function go(d) {
+      if (pics.length < 2) return;
+      at = (at + d + pics.length) % pics.length; im.src = pics[at]; count.textContent = (at + 1) + " of " + pics.length;
+    }
+    if (pics.length > 1) {
+      var nav = document.createElement("div"); nav.className = "lb-nav";
+      var back = mk("← Back", "Previous picture", function () { go(-1); });
+      count = document.createElement("span"); count.textContent = (at + 1) + " of " + pics.length;
+      var fwd = mk("Next →", "Next picture", function () { go(1); });
+      nav.appendChild(back); nav.appendChild(count); nav.appendChild(fwd); box.appendChild(nav);
+      hint.textContent = "← → : other pictures · Wheel: zoom · Esc: close";
+      hint.classList.add("up");
+    }
     mk("×", "Close", close);
     box.appendChild(im); box.appendChild(bar); box.appendChild(hint);
     box.addEventListener("wheel", function (e) { e.preventDefault(); zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY); }, { passive: false });
@@ -326,7 +579,8 @@
     box.addEventListener("click", function (e) { if (e.target === box) close(); });
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(box);
-    if (im.complete && im.naturalWidth) fitIt(); else im.addEventListener("load", fitIt);
+    im.addEventListener("load", fitIt);
+    if (im.complete && im.naturalWidth) fitIt();
   }
   var picBad = {}, picPending = {};
   function fmtBytes(n) { n = Number(n) || 0; return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
@@ -398,8 +652,7 @@
       ask.innerHTML = "<span>Ask Atlas to show it another way</span>";
       ask.addEventListener("click", function () {
         if (busy) { toast("Wait for Atlas to finish first, or press Stop."); return; }
-        input.value = "The " + (isVid ? "video" : "picture") + " " + name + " did not show in the chat. Please show it another way.";
-        input.dispatchEvent(new Event("input")); send();
+        sendAs("The " + (isVid ? "video" : "picture") + " " + name + " did not show in the chat. Please show it another way.");
       });
       box.appendChild(ask);
       if (isVid) { var op = document.createElement("button"); op.type = "button"; op.className = "media-btn"; op.innerHTML = "<span>Open in player</span>";
@@ -496,13 +749,17 @@
     function flushAll() { flushPara(); list = null; }
     while (i < lines.length) {
       var line = lines[i];
-      if ((m = /^\s*```\s*([\w+#.-]*)\s*$/.exec(line))) {
+      if ((m = /^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line))) {
         flushAll();
-        var code = []; i++;
-        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        var code = [], fence = m[2], pad = m[1].length; m = [m[0], m[3]]; i++;
+        while (i < lines.length) { // closed by the same marks, at least as many
+          var end = lines[i].trim(); if (end.length >= fence.length && end.split(fence.charAt(0)).join("") === "") break;
+          code.push(pad ? lines[i].replace(new RegExp("^\\s{0," + pad + "}"), "") : lines[i]); i++;
+        }
         i++;
         if (m[1] === "choices") { var opts = code.map(function (x) { return x.trim(); }).filter(Boolean);
           if (opts.length) { out.appendChild(choiceBlock(opts)); continue; } }
+        if (m[1] === "bars") { var card = barsBlock(code); if (card) { out.appendChild(card); continue; } }
         out.appendChild(codeBlock(code.join("\n"), m[1]));
         continue;
       }
@@ -528,9 +785,9 @@
         if (!rest) { flushAll(); imgs.forEach(function (pth) { var nd = prevImgs[pth] || imageBlock(pth); nextImgs[pth] = nd; out.appendChild(nd); }); i++; continue; }
         imgs.forEach(function (pth) { pendingImgs.push(pth); });
       }
-      if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) {
+      if ((m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line))) {
         flushAll();
-        var h = document.createElement("h" + (m[1].length + 2));
+        var h = document.createElement("h" + Math.min(6, m[1].length + 2));
         addInline(h, m[2]);
         out.appendChild(h);
         i++; continue;
@@ -551,7 +808,7 @@
         }
         list = stack[stack.length - 1].el;
         var li = document.createElement("li");
-        addInline(li, ul ? ul[1] : ol[2]);
+        addInline(li, (ul ? ul[1] : ol[2]).replace(/^\[([ xX])\]\s+/, function (_, x) { return x === " " ? "\u2610 " : "\u2611 "; }));   // a to-do list
         list.appendChild(li);
         i++; continue;
       }
@@ -560,6 +817,7 @@
     }
     flushPara();
     el._imgNodes = nextImgs;
+    groupPictures(out);
     el.textContent = "";
     el.appendChild(out); // one DOM update per render (cheap while streaming)
   }
@@ -581,7 +839,7 @@
     x.innerHTML = svg; x.addEventListener("click", fn);
     return x;
   }
-  function rawOf(b) { return (b._raw != null ? b._raw : b.innerText) || ""; }
+  function rawOf(b) { var t = (b._raw != null ? b._raw : b.innerText) || ""; return b._pastes ? b._pastes.concat(t ? [t] : []).join("\n\n") : t; }
   function putInInput(text) {
     input.value = text; input.dispatchEvent(new Event("input")); autoGrow(); focusInput();
     try { input.setSelectionRange(text.length, text.length); } catch (x) { /* ignore */ }
@@ -593,8 +851,10 @@
   }
   function editMessage(b) {
     if (busy) { toast("Wait for Atlas to finish first, or press Stop."); return; }
-    var t = rawOf(b).replace(/^\(edited\) /, "").replace(/\nAttached: [^\n]*$/, "").trim();
-    if (!t) return;
+    var t = String((b._raw != null ? b._raw : b.innerText) || "").replace(/^\(edited\) /, "").replace(/\nAttached: [^\n]*$/, "").trim();
+    var pasted = b._pastes || [];
+    if (!t && !pasted.length) return;
+    docs = docs.filter(function (f) { return f.paste == null; }).concat(pasted.map(function (p) { return { name: pasteLabel(p), paste: p }; })); renderThumbs();
     editing = true; putInInput(t);
   }
   function tryAgain() {
@@ -696,8 +956,9 @@
     return IDEAS[idx];
   }
   function paintPlaceholder() {
-    var want;
-    if (messagesEl.querySelector(".msg")) { emptyIdea = ""; want = basePlaceholder.replace(/^Message (Aura|Atlas)/, "Reply to Atlas"); }
+    var want, ag = typeof chatAgent === "object" && chatAgent ? agentFor(currentId) : null;
+    if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
+    else if (messagesEl.querySelector(".msg")) { emptyIdea = ""; want = basePlaceholder.replace(/^Message (Aura|Atlas)/, "Reply to Atlas"); }
     else { if (!emptyIdea) emptyIdea = pickIdea(); want = emptyIdea; }
     if (input.placeholder !== want) input.placeholder = want;
   }
@@ -768,6 +1029,12 @@
   /* ---------- messages ---------- */
   /* Answers glide in at a steady pace (fast replies used to land in big jumps). The text catches up quickly
      when a lot arrives at once, so it never falls far behind. */
+  function halfBold(t) { // bold text that is still being written: bold at once, its ** never shows
+    var i = t.lastIndexOf("\n") + 1, line = t.slice(i);
+    if (line.indexOf("`") >= 0 || (t.match(/^\s*(```|~~~)/gm) || []).length % 2) return t;
+    if (line.split("**").length % 2 === 0) { line = line.replace(/\*+$/, ""); return t.slice(0, i) + (line.split("**").length % 2 === 0 ? line.replace(/\s+$/, "") + "**" : line); }
+    return t;
+  }
   function smoothRender(el, text) {
     text = String(text || ""); el._target = text; el._raw = text;
     if (calmMotion || document.hidden) { renderRich(el, text); el._raw = text; el._shown = text.length; return; }
@@ -780,7 +1047,7 @@
       if (rem <= 0) { el._anim = 0; var q = el._after || []; el._after = []; q.forEach(function (f) { f(); }); return; }
       shown = Math.min(t.length, shown + Math.max(2, Math.ceil(rem / 9)));
       el._shown = shown;
-      renderRich(el, t.slice(0, shown)); el._raw = t;
+      renderRich(el, halfBold(t.slice(0, shown))); el._raw = t;
       var lp = el.querySelectorAll(".code pre"); if (lp.length) lp[lp.length - 1].scrollTop = 1e9;
       followAnswer(el);
       el._anim = requestAnimationFrame(step);
@@ -801,11 +1068,11 @@
     var b = document.createElement("div");
     b.className = "bubble" + (kind ? " " + kind : "");
     if (role === "assistant" && !kind) renderRich(b, text); else { b.textContent = text; b._raw = text; }
-    if (role === "user" && !kind) { userQuotes(b, text); userFiles(b, text); }
+    if (role === "user" && !kind && !userPastes(b, text)) { userQuotes(b, text); userFiles(b, text); linkifyUser(b); }
     wrap.appendChild(b);
     if (!kind) { // copy button that appears on hover (Hermes style)
       var acts = document.createElement("div"); acts.className = "msg-actions";
-      acts.appendChild(copyButton("act", "Copy message", "", function () { return b._raw != null ? b._raw : b.innerText; }));
+      acts.appendChild(copyButton("act", "Copy message", "", function () { return rawOf(b); }));
       extraActions(acts, b, role);
       wrap.appendChild(acts);
     }
@@ -885,7 +1152,7 @@
     function meta() {
       var s = Math.floor((Date.now() - t0) / 1000);
       var time = s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s";
-      var text = time + (document.body.classList.contains("can-stop") ? " · esc to stop" : "");
+      var text = time + (!isOwn && document.body.classList.contains("can-stop") ? " · esc to stop" : "");
       if (m.textContent !== text) m.textContent = text;
     }
     pick(); meta();
@@ -897,7 +1164,7 @@
     }, calmMotion ? 1000 : 140);
     return {
       el: w,
-      phase: function (p) { if (p === "act") p = "work"; if (p !== cur && STATUS[p]) { if (p !== "think") started = true; cur = p; idx = -1; fixed = ""; pick(); } },
+      phase: function (p) { w.classList.toggle("stopping", p === "stop"); if (p === "act") p = "work"; if (p !== cur && STATUS[p]) { if (p !== "think") started = true; cur = p; idx = -1; fixed = ""; pick(); } },
       say: function (text) { fixed = String(text || ""); pick(); },
       go: function () { if (!started) { started = true; pick(); } },   // the model has started (thinking counts)
       stop: function () { clearInterval(timer); if (stopLoader) stopLoader(); w.remove(); }
@@ -1070,6 +1337,8 @@
     del.title = "Delete chat";
     del.setAttribute("aria-label", "Delete chat " + title);
     del.addEventListener("click", function (e) { e.stopPropagation(); deleteChat(s); });
+    var sag = s.agent ? agentById(s.agent) : null;   // a chat with an agent shows its picture
+    if (sag) { row.classList.add("has-agent"); span.insertBefore(agentAvatar(sag, "xs"), span.firstChild); }
     if (s.pinned) { row.classList.add("pinned"); span.insertAdjacentHTML("afterbegin", ICO_PIN.replace("<svg ", '<svg class="pin-mark" ')); }
     row.appendChild(span);
     row.appendChild(dot);
@@ -1078,7 +1347,9 @@
     row.appendChild(del);
     if (working && subText(s.id)) { var sb = document.createElement("small"); sb.className = "run-sub"; sb.textContent = subText(s.id); row.appendChild(sb); }
     row.addEventListener("dblclick", function (e) { if (s.id === currentId && !row.classList.contains("renaming")) { e.preventDefault(); renameInline(row, span, s); } });
-    row.addEventListener("click", function () { if (s.id !== currentId) openSession(s.id); });
+    row.addEventListener("click", function () {   // also the chat already open: it leaves Agents/Connections and shows it
+      if (s.id !== currentId) openSession(s.id); else { agentsClose(true); histClose(true); focusInput(); }
+    });
     row.addEventListener("keydown", function (e) {
       if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); row.click(); }
       if (e.target === row && e.key === "F2") { e.preventDefault(); renameInline(row, span, s); }
@@ -1255,7 +1526,7 @@
       del.title = "Delete chat"; del.setAttribute("aria-label", "Delete chat " + title);
       del.addEventListener("click", function (ev) { ev.stopPropagation(); deleteChat(s); });
       r.appendChild(del);
-      function go() { var id = s.id; histClose(true); if (id !== currentId) openSession(id); else focusInput(); }
+      function go() { var id = s.id; histClose(true); if (id !== currentId) openSession(id); else { agentsClose(true); focusInput(); } }
       r.addEventListener("click", go);
       r.addEventListener("keydown", function (ev) { if (ev.target === r && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); go(); } });
       list.appendChild(r);
@@ -1302,6 +1573,7 @@
     }, 180);
   }
   function histOpen() {
+    if (typeof agentsClose === "function") agentsClose(true);
     if (hvw) { hvw.q.focus(); return; }
     var main = $("main"); if (!main) return;
     var el = document.createElement("div"); el.id = "histView"; el.setAttribute("role", "region"); el.setAttribute("aria-label", "Chat history");
@@ -1339,6 +1611,914 @@
     hvw.el.remove(); hvw = null;
     if (!keepFocus && !document.querySelector(".modal-back")) focusInput();
   }
+  /* ---------- agents: named helpers with their own job (Researcher, Writer ...) and the ones you make yourself.
+     A page lists them; one click starts a chat that belongs to that agent (its own instructions and model). ---------- */
+  var AG_COLORS = [["#4f7cff", "#7a5cff"], ["#e0628f", "#ff9a62"], ["#2fb37c", "#1fc2c2"], ["#f0a43a", "#ff6a3d"],
+                   ["#9a6bff", "#5b8cff"], ["#12b3c4", "#3ddc97"], ["#c471f5", "#fa71cd"], ["#5b6170", "#a3a9b8"]];
+  var AG_CATS = [["all", "All"], ["mine", "Yours"], ["work", "Work"], ["learn", "Learn"], ["life", "Life"], ["create", "Create"]];
+  var agents = [], chatAgent = {}, agv = null, agCat = "all", agQuery = "";
+  /* ---------- agent art: every agent gets its own engraved celestial medallion (globe, rings, armillary sphere,
+     moon, sun, orbits, spiral, constellation), drawn once on a canvas in its colours and kept as a picture. ---------- */
+  var AG_MOTIFS = ["globe", "rings", "armillary", "moon", "sun", "orbits", "spiral", "stars"];
+  var agArtCache = {};
+  function agHash(s) { var h = 2166136261; s = String(s || ""); for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+  function agRng(seed) {
+    var a = seed >>> 0 || 1;
+    return function () { a = (a + 0x6D2B79F5) | 0; var t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function agRgb(h) { h = String(h || "#7c8cff").replace("#", ""); if (h.length === 3) h = h.replace(/./g, "$&$&"); var n = parseInt(h, 16) || 0; return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  function agMix(a, b, t) { return [0, 1, 2].map(function (i) { return Math.round(a[i] + (b[i] - a[i]) * t); }); }
+  function agCss(c, al) { return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + (al == null ? 1 : al) + ")"; }
+  function agSpec(a) { // what to draw for an agent: its motif + variant (built-in: from its id; yours: the one you picked)
+    var m = /^art-(\d{1,4})$/.exec(a.icon || ""), n;
+    if (m) n = +m[1]; else n = AG_BUILTIN_ART[a.id] != null ? AG_BUILTIN_ART[a.id] : agHash(a.id || a.name) % 2048;
+    return { motif: AG_MOTIFS[n % AG_MOTIFS.length], seed: n, c1: a.color || "#7c8cff", c2: a.color2 || a.color || "#c86bff" };
+  }
+  var AG_BUILTIN_ART = { researcher: 7, writer: 6, planner: 5, "pc-helper": 2, tutor: 3, shopper: 4, email: 9, data: 10, career: 8,
+                         coder: 13, language: 16, translator: 24, chef: 12, fitness: 17, money: 20, travel: 0, gifts: 15, social: 22 };
+  // built-in agents: cybercore pictures in agents_art/ (<id>_o orb, _b banner, _bg artwork behind the page). DEMO art from Pinterest: replace before publishing.
+  var AG_PIN = { researcher: 1, writer: 1, planner: 1, "pc-helper": 1, tutor: 1, shopper: 1, email: 1, data: 1, career: 1, coder: 1,
+                 language: 1, translator: 1, chef: 1, fitness: 1, money: 1, travel: 1, gifts: 1, social: 1 };
+  function agPin(a, kind) { return a && a.builtin && !a.image && AG_PIN[a.id] ? "agents_art/" + a.id + "_" + kind + ".jpg" : ""; }
+  function agSetArt(url) {   // the big artwork painted behind the Agents page (dark look only, see CSS)
+    if (!agv) return;
+    agv.style.setProperty("--ag-art", url ? 'url("' + url + '")' : "none");
+    agv.classList.toggle("has-art", !!url);
+  }
+  function agArt(spec, px) {
+    var key = spec.motif + spec.seed + spec.c1 + spec.c2 + px;
+    if (agArtCache[key]) return agArtCache[key];
+    var S = px, cv = document.createElement("canvas"); cv.width = cv.height = S;
+    var g = cv.getContext("2d"), R = S / 2, rnd = agRng(agHash(spec.motif) ^ (spec.seed * 2654435761));
+    var c1 = agRgb(spec.c1), c2 = agRgb(spec.c2), K = [8, 9, 14], W = [255, 255, 255];
+    var ink = agMix(agMix(c1, c2, .3), W, .82), ink2 = agMix(c2, W, .45), deep = agMix(c1, K, .5), deep2 = agMix(c2, K, .72);
+    var lw = S / 260;
+    g.translate(R, R);
+    g.beginPath(); g.arc(0, 0, R, 0, Math.PI * 2); g.clip();
+    var bg = g.createRadialGradient(-R * .35, -R * .45, R * .05, 0, 0, R * 1.05);   // the night: lit top-left, deep at the rim
+    bg.addColorStop(0, agCss(agMix(c1, K, .12))); bg.addColorStop(.55, agCss(deep)); bg.addColorStop(1, agCss(deep2));
+    g.fillStyle = bg; g.fillRect(-R, -R, S, S);
+    for (var i = 0; i < S * .9; i++) { // star dust
+      var dx = (rnd() * 2 - 1) * R, dy = (rnd() * 2 - 1) * R, dr = rnd() * rnd() * lw * 2.2 + lw * .3;
+      g.fillStyle = agCss(ink, .12 + rnd() * .5); g.beginPath(); g.arc(dx, dy, dr, 0, 6.2832); g.fill();
+    }
+    function line(w, al, c) { g.lineWidth = lw * w; g.strokeStyle = agCss(c || ink, al); }
+    function circle(x, y, r) { g.beginPath(); g.arc(x, y, r, 0, 6.2832); }
+    function ell(x, y, rx, ry, rot) { g.beginPath(); g.ellipse(x, y, Math.max(rx, .01), Math.max(ry, .01), rot || 0, 0, 6.2832); }
+    function sphere(x, y, r, lightAng) { // a shaded ball: soft body, engraved hatching on the night side, a bright rim
+      var lx = Math.cos(lightAng) * r * .45, ly = Math.sin(lightAng) * r * .45;
+      var sg = g.createRadialGradient(x + lx, y + ly, r * .05, x, y, r);
+      sg.addColorStop(0, agCss(agMix(c1, W, .35))); sg.addColorStop(.5, agCss(agMix(c1, K, .2))); sg.addColorStop(1, agCss(agMix(c2, K, .7)));
+      g.fillStyle = sg; circle(x, y, r); g.fill();
+      g.save(); circle(x, y, r); g.clip();
+      g.beginPath(); g.rect(x - r * 2, y - r * 2, r * 4, r * 4); g.arc(x + lx * 1.5, y + ly * 1.5, r * 1.05, 0, 6.2832, true); g.clip("evenodd");
+      var step = Math.max(lw * 2.4, r / 26), ang = lightAng + Math.PI / 2;
+      g.translate(x, y); g.rotate(ang);
+      for (var k = -r; k <= r; k += step) { line(.75, .55); g.beginPath(); g.moveTo(-r, k); g.lineTo(r, k); g.stroke(); }
+      g.restore();
+      line(1.1, .7); circle(x, y, r); g.stroke();
+      for (var d = 0; d < r * 2.2; d++) { // stipple on the lit side
+        var a2 = rnd() * 6.2832, rr = Math.sqrt(rnd()) * r * .8;
+        var px2 = x + lx * .6 + Math.cos(a2) * rr * .55, py2 = y + ly * .6 + Math.sin(a2) * rr * .55;
+        g.fillStyle = agCss(W, .25 + rnd() * .35); circle(px2, py2, lw * (.35 + rnd() * .5)); g.fill();
+      }
+    }
+    function sparkle(x, y, s, al) {
+      g.fillStyle = agCss(W, al == null ? .95 : al);
+      g.beginPath(); g.moveTo(x, y - s); g.quadraticCurveTo(x, y, x + s, y); g.quadraticCurveTo(x, y, x, y + s); g.quadraticCurveTo(x, y, x - s, y); g.quadraticCurveTo(x, y, x, y - s); g.fill();
+    }
+    var tilt = (rnd() - .5) * .9, light = -2.2 + (rnd() - .5) * .8, M = spec.motif;
+    if (M === "globe") {
+      var r0 = R * .6; sphere(0, 0, r0, light);
+      g.save(); circle(0, 0, r0); g.clip(); g.rotate(tilt);
+      for (var m = 1; m < 6; m++) { line(.7, .55); ell(0, 0, r0 * Math.abs(Math.cos(m * Math.PI / 6)), r0, 0); g.stroke(); }
+      for (var p = -2; p <= 2; p++) { var yy = p * r0 / 3; line(.7, .5); ell(0, yy, Math.sqrt(r0 * r0 - yy * yy), r0 * .09, 0); g.stroke(); }
+      g.restore();
+      g.save(); g.rotate(tilt); line(.9, .55, ink2); ell(0, 0, R * .8, R * .2, 0); g.stroke(); g.restore();
+      line(1, .5); g.beginPath(); g.moveTo(Math.sin(tilt) * -R * .78, -Math.cos(tilt) * R * .78); g.lineTo(Math.sin(tilt) * R * .78, Math.cos(tilt) * R * .78); g.stroke();
+    } else if (M === "rings") {
+      var r1 = R * .4; g.save(); g.rotate(tilt - .35);
+      for (var q = 0; q < 5; q++) { line(q % 2 ? .6 : 1.1, .7, q % 2 ? ink2 : ink); ell(0, 0, R * (.62 + q * .06), R * (.62 + q * .06) * .3, 0); g.stroke(); }
+      g.restore();
+      sphere(0, 0, r1, light);
+      g.save(); g.rotate(tilt - .35); g.beginPath(); g.rect(-R, 0, R * 2, R); g.clip();
+      for (var q2 = 0; q2 < 5; q2++) { line(q2 % 2 ? .6 : 1.1, .8, q2 % 2 ? ink2 : ink); ell(0, 0, R * (.62 + q2 * .06), R * (.62 + q2 * .06) * .3, 0); g.stroke(); }
+      g.restore();
+      for (var mo = 0; mo < 2; mo++) { var ma = rnd() * 6.28; sphere(Math.cos(ma) * R * .78, Math.sin(ma) * R * .62, R * (.045 + rnd() * .04), light); }
+    } else if (M === "armillary") {
+      line(1.2, .8); circle(0, 0, R * .8); g.stroke(); line(.6, .5); circle(0, 0, R * .74); g.stroke();
+      for (var t = 0; t < 72; t++) { var ta = t * Math.PI / 36, tl = t % 6 ? .04 : .07; line(.6, .6); g.beginPath(); g.moveTo(Math.cos(ta) * R * .74, Math.sin(ta) * R * .74); g.lineTo(Math.cos(ta) * R * (.74 + tl), Math.sin(ta) * R * (.74 + tl)); g.stroke(); }
+      for (var b = 0; b < 4; b++) { line(b === 0 ? 1.4 : .9, .75, b % 2 ? ink2 : ink); ell(0, 0, R * .7, R * .7 * (.18 + rnd() * .5), tilt + b * .8); g.stroke(); }
+      sphere(0, 0, R * .2, light);
+      line(1.1, .75); g.beginPath(); g.moveTo(-R * .62, R * .62); g.lineTo(R * .62, -R * .62); g.stroke();
+      sparkle(R * .62, -R * .62, R * .07); sparkle(-R * .62, R * .62, R * .05, .7);
+    } else if (M === "moon") {
+      var r2 = R * .58; sphere(0, 0, r2, light);
+      g.save(); circle(0, 0, r2); g.clip();
+      for (var c = 0; c < 11; c++) { var ca = rnd() * 6.28, cr = Math.sqrt(rnd()) * r2 * .8, cs = r2 * (.05 + rnd() * .13);
+        line(.7, .55); circle(Math.cos(ca) * cr, Math.sin(ca) * cr, cs); g.stroke();
+        g.fillStyle = agCss(K, .18); circle(Math.cos(ca) * cr + cs * .2, Math.sin(ca) * cr + cs * .2, cs * .75); g.fill(); }
+      g.restore();
+      for (var s2 = 0; s2 < 5; s2++) sparkle((rnd() * 2 - 1) * R * .85, (rnd() * 2 - 1) * R * .85, R * (.03 + rnd() * .04), .85);
+    } else if (M === "sun") {
+      var n2 = 32; g.save(); g.rotate(rnd());
+      for (var ray = 0; ray < n2; ray++) { var ra = ray * Math.PI * 2 / n2, long = ray % 2 === 0, rl = R * (long ? .82 : .66), wdt = long ? .055 : .035;
+        g.fillStyle = agCss(long ? ink : ink2, long ? .85 : .6);
+        g.beginPath(); g.moveTo(Math.cos(ra - wdt) * R * .36, Math.sin(ra - wdt) * R * .36); g.lineTo(Math.cos(ra) * rl, Math.sin(ra) * rl); g.lineTo(Math.cos(ra + wdt) * R * .36, Math.sin(ra + wdt) * R * .36); g.fill(); }
+      g.restore();
+      line(.8, .6); circle(0, 0, R * .4); g.stroke();
+      sphere(0, 0, R * .32, light);
+      line(.6, .45); circle(0, 0, R * .88); g.stroke();
+    } else if (M === "orbits") {
+      g.save(); g.rotate(tilt);
+      for (var o = 1; o <= 4; o++) { var orx = R * (.22 + o * .15), ory = orx * .55;
+        g.setLineDash(o % 2 ? [] : [lw * 3, lw * 3]); line(.8, .6, o % 2 ? ink : ink2); ell(0, 0, orx, ory, 0); g.stroke(); g.setLineDash([]);
+        var oa = rnd() * 6.28; sphere(Math.cos(oa) * orx, Math.sin(oa) * ory, R * (.035 + rnd() * .045), light); }
+      g.restore();
+      var sg2 = g.createRadialGradient(0, 0, 0, 0, 0, R * .22); sg2.addColorStop(0, agCss(W, .9)); sg2.addColorStop(.35, agCss(ink2, .5)); sg2.addColorStop(1, agCss(ink2, 0));
+      g.fillStyle = sg2; circle(0, 0, R * .22); g.fill(); sparkle(0, 0, R * .12);
+    } else if (M === "spiral") {
+      var arms = 2 + Math.floor(rnd() * 2), rot0 = rnd() * 6.28;
+      for (var arm = 0; arm < arms; arm++) for (var j = 0; j < 260; j++) {
+        var th = j * .045, rad = R * .04 * Math.exp(.21 * th); if (rad > R * .86) break;
+        var aa = th + rot0 + arm * Math.PI * 2 / arms + (rnd() - .5) * .25, jit = (rnd() - .5) * rad * .18;
+        g.fillStyle = agCss(rnd() < .3 ? ink2 : ink, .3 + rnd() * .6); circle(Math.cos(aa) * (rad + jit), Math.sin(aa) * (rad + jit), lw * (.4 + rnd() * 1.4 + rad / R * 1.2)); g.fill();
+      }
+      var cg = g.createRadialGradient(0, 0, 0, 0, 0, R * .3); cg.addColorStop(0, agCss(W, .95)); cg.addColorStop(.3, agCss(ink, .5)); cg.addColorStop(1, agCss(ink, 0));
+      g.fillStyle = cg; circle(0, 0, R * .3); g.fill();
+    } else { // stars: a constellation chart
+      line(.5, .3); for (var cc = 1; cc <= 3; cc++) { circle(0, 0, R * cc * .27); g.stroke(); }
+      for (var rl2 = 0; rl2 < 12; rl2++) { var la = rl2 * Math.PI / 6; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(la) * R * .82, Math.sin(la) * R * .82); g.stroke(); }
+      var pts = [], np = 6 + Math.floor(rnd() * 3), pa = rnd() * 6.28;
+      for (var k2 = 0; k2 < np; k2++) { pa += .6 + rnd() * .9; var pr = R * (.2 + rnd() * .55); pts.push([Math.cos(pa) * pr, Math.sin(pa) * pr]); }
+      line(1, .75, ink2); g.beginPath(); pts.forEach(function (pt, ii) { if (ii) g.lineTo(pt[0], pt[1]); else g.moveTo(pt[0], pt[1]); }); g.stroke();
+      pts.forEach(function (pt, ii) { sparkle(pt[0], pt[1], R * (ii % 3 === 0 ? .09 : .055)); });
+    }
+    line(1.3, .55); circle(0, 0, R * .955); g.stroke();   // the medallion rim
+    line(.6, .25); circle(0, 0, R * .915); g.stroke();
+    var vg = g.createRadialGradient(0, 0, R * .55, 0, 0, R); vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,.45)");
+    g.fillStyle = vg; g.fillRect(-R, -R, S, S);
+    var sh = g.createLinearGradient(-R, -R, R * .2, R * .2); sh.addColorStop(0, "rgba(255,255,255,.16)"); sh.addColorStop(.5, "rgba(255,255,255,0)");
+    g.fillStyle = sh; g.fillRect(-R, -R, S, S);
+    var url = cv.toDataURL("image/png");
+    agArtCache[key] = url;
+    return url;
+  }
+  function agentsLoad() {
+    if (!api || !api.agents_list) return Promise.resolve(agents);
+    return api.agents_list().then(function (l) { if (l) agents = l; return agents; }).catch(function () { return agents; });
+  }
+  function agentById(id) { for (var i = 0; i < agents.length; i++) if (agents[i].id === id) return agents[i]; return null; }
+  function agEl(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function agSvg(path) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + path + "</svg>"; }
+  function agCatName(id) { for (var i = 0; i < AG_CATS.length; i++) if (AG_CATS[i][0] === id) return AG_CATS[i][1]; return ""; }
+  function agModel(id) { return String(modeLabel(id) || id || "").replace(/^Claude /, ""); }
+  function agentFor(sid) { // the agent of a chat: known from starting it, or from the chat list
+    if (!sid) return null;
+    if (chatAgent[sid]) return chatAgent[sid];
+    var s = sessions.filter(function (x) { return x.id === sid; })[0];
+    var a = s && s.agent ? agentById(s.agent) : null;
+    if (a) chatAgent[sid] = a;
+    return a;
+  }
+  function agentsOpen(id) {
+    if (!api || !api.agents_list) { toast("One moment, still loading."); return; }
+    histClose(true); if (cv) connClose(true);   // only one page on top, only one rail button lit
+    if (!agv) {
+      agv = agEl("div"); agv.id = "agentsView"; agv.setAttribute("role", "region"); agv.setAttribute("aria-label", "Agents"); agv.tabIndex = -1;
+      agv.addEventListener("keydown", function (e) {   // ← → switch the agent in the slider on top of the list
+        if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || !agv || !agv._slide || /^(INPUT|TEXTAREA)$/.test((e.target || {}).tagName || "")) return;
+        e.preventDefault(); agv._slide(e.key === "ArrowRight" ? 1 : -1, true);
+      });
+      $("main").appendChild(agv);
+      $("railAgents").classList.add("on");
+      document.body.classList.add("ag-open");   // only Agents is highlighted in the rail while this page is open
+    }
+    agentsLoad().then(function () { if (!agv) return; if (id && agentById(id)) agentPage(agentById(id)); else agentsHome(); });
+  }
+  function agentsClose(keepFocus) {
+    if (cv) connClose(true);
+    if (!agv) return;
+    agv.remove(); agv = null;
+    $("railAgents").classList.remove("on");
+    document.body.classList.remove("ag-open");
+    if (!keepFocus && !document.querySelector(".modal-back")) focusInput();
+  }
+  // ---------- Connections: apps linked to the user's Claude account, so Atlas can use them in any chat ----------
+  var cv = null, connApps = null, connBusy = false;
+  var CONN = [   // apps that let Atlas sign in directly (Google, Slack, Asana, Box, Figma need an approved app first)
+    ["Notes & projects", "Your notes, issues and plans.", [["Notion", "Search and update your notes.", "#d9d9d9"], ["Linear", "Follow issues and projects.", "#5e6ad2"]]],
+    ["Design", "Make designs from a chat.", [["Canva", "Make designs straight from a chat.", "#00c4cc"]]],
+    ["Money", "Payments and invoices.", [["Stripe", "See payments and customers.", "#635bff"], ["PayPal", "Check payments and invoices.", "#2a6ee8"]]]
+  ];
+  var connWait = {};
+  var CONN_LOGO = { "Gmail": "gmail", "Google Calendar": "googlecalendar", "Google Drive": "googledrive", "Notion": "notion", "Box": "box", "Slack": "slack",
+                    "Asana": "asana", "Linear": "linear", "Canva": "canva", "Figma": "figma", "PayPal": "paypal", "Stripe": "stripe" };
+  function connState(name) {
+    if (!connApps) return "";
+    var k = Object.keys(connApps).filter(function (x) { return x.toLowerCase() === name.toLowerCase(); })[0];
+    return k ? connApps[k] : "off";
+  }
+  function connLoad() {
+    if (!api || !api.connections_status || connBusy) return;
+    connBusy = true; if (cv) cv.classList.add("cn-checking");
+    api.connections_status().then(function (r) { connApps = (r && r.apps) || {}; Object.keys(connWait).forEach(function (k) { if (connState(k) === "connected") delete connWait[k]; }); }).catch(noop)
+      .then(function () { connBusy = false; if (cv) { cv.classList.remove("cn-checking"); connPaint(); } });
+  }
+  function connOpen() {
+    histClose(true); agentsClose(true);
+    if (!cv) {
+      cv = agEl("div"); cv.id = "connView"; cv.className = "has-art"; cv.setAttribute("role", "region"); cv.setAttribute("aria-label", "Connections"); cv.tabIndex = -1;
+      cv.style.setProperty("--ag-art", 'url("agents_art/conn_bg.jpg")');
+      $("main").appendChild(cv);
+      $("railConn").classList.add("on"); document.body.classList.add("ag-open");
+    }
+    connPaint(); connLoad();
+    cv.focus({ preventScroll: true });
+  }
+  function connClose(keepFocus) {
+    if (!cv) return;
+    cv.remove(); cv = null;
+    $("railConn").classList.remove("on"); if (!agv) document.body.classList.remove("ag-open");
+    if (!keepFocus && !document.querySelector(".modal-back")) focusInput();
+  }
+  function connPaint() {
+    if (!cv) return;
+    var top = cv.scrollTop; cv.textContent = "";
+    var inn = agEl("div", "ag-in");
+    var head = agEl("header", "ag-head"), ht = agEl("div", "ag-htxt");
+    ht.appendChild(agEl("h1", "ag-title", "Connections"));
+    ht.appendChild(agEl("p", "ag-lead", "Link your apps once, then ask Atlas about them in any chat."));
+    head.appendChild(ht);
+    var acts = agEl("div", "ag-acts");
+    var rf = agBtn("ag-btn", connBusy ? "Checking\u2026" : "Refresh", '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>', function () { connLoad(); connPaint(); });
+    rf.classList.add("cn-refresh"); acts.appendChild(rf);
+    var x = agEl("button", "ag-x"); x.type = "button"; x.title = "Close (Esc)"; x.setAttribute("aria-label", "Close connections");
+    x.innerHTML = agSvg('<path d="M6 6l12 12M18 6L6 18"/>'); x.addEventListener("click", function () { connClose(); });
+    acts.appendChild(x); head.appendChild(acts); inn.appendChild(head);
+    var body = agEl("div", "ag-body");
+    var on = CONN.reduce(function (n, g) { return n + g[2].filter(function (a) { return connState(a[0]) === "connected"; }).length; }, 0);
+    if (connApps) inn.appendChild(agEl("p", "cn-sum", on ? on + " connected" : "Nothing connected yet"));
+    CONN.forEach(function (g) {
+      var cards = g[2].map(function (a, i) {
+        var st = connState(a[0]);
+        var row = agEl("div", "ag-item cn-item" + (st === "connected" ? " cn-on" : "")); row.setAttribute("role", "listitem"); row.style.animationDelay = Math.min(i * 16, 200) + "ms";
+        var logo = agEl("span", "cn-logo"); logo.style.setProperty("--cn", a[2]); logo.setAttribute("aria-hidden", "true");
+        if (CONN_LOGO[a[0]]) {
+          logo.classList.add("cn-img");
+          var im = agEl("img"); im.alt = ""; im.draggable = false; im.src = "conn_logos/" + CONN_LOGO[a[0]] + ".svg";
+          im.onerror = function () { logo.classList.remove("cn-img"); logo.textContent = a[0].charAt(0); };
+          logo.appendChild(im);
+        } else logo.textContent = a[0].charAt(0);
+        row.appendChild(logo);
+        var tx = agEl("span", "ag-itxt"); tx.appendChild(agEl("span", "ag-name", a[0])); tx.appendChild(agEl("span", "ag-desc", a[1])); row.appendChild(tx);
+        if (st === "connected") {
+          row.appendChild(agEl("span", "cn-state", "Connected"));
+          var d = agEl("button", "cn-off", "Disconnect"); d.type = "button";
+          d.addEventListener("click", function () {
+            askConfirm({ title: "Disconnect " + a[0] + "?", text: "Atlas will no longer use " + a[0] + ". You can connect it again any time.", ok: "Disconnect", danger: true }).then(function (yes) {
+              if (!yes) return;
+              api.disconnect_app(a[0]).then(function () { connLoad(); }).catch(noop);
+            });
+          });
+          row.appendChild(d);
+        } else {
+          var waiting = !!connWait[a[0]];
+          var b = agEl("button", "cn-btn", !connApps ? "\u2026" : waiting ? "Waiting\u2026" : st === "auth" ? "Sign in" : "Connect"); b.type = "button"; b.disabled = !connApps || waiting;
+          b.addEventListener("click", function () {
+            connWait[a[0]] = true; connPaint();
+            api.connect_app(a[0]).then(function (r) {
+              if (!r || !r.ok) { delete connWait[a[0]]; connPaint(); toast((r && r.status) || "Could not start the sign-in."); }
+            }).catch(function () { delete connWait[a[0]]; connPaint(); });
+            setTimeout(function () { if (connWait[a[0]]) { delete connWait[a[0]]; connPaint(); } }, 180000);
+          });
+          row.appendChild(b);
+        }
+        return row;
+      });
+      body.appendChild(agPanel(g[0], null, cards, "", g[1]));
+    });
+    inn.appendChild(body); cv.appendChild(inn); cv.scrollTop = top;
+  }
+  window.addEventListener("focus", function () { if (cv) connLoad(); });   // back from linking an app: show it at once
+  window.atlasConnections = { toggle: function () { if (cv) connClose(); else connOpen(); }, isOpen: function () { return !!cv; }, close: function () { connClose(); },
+                              refresh: function () { connWait = {}; if (cv) connLoad(); } };
+  document.addEventListener("keydown", function (e) { if (cv && e.key === "Escape" && !document.querySelector(".modal-back")) { e.preventDefault(); connClose(); } });
+
+  function agClose(back) {   // X: on the Agents page it closes it; on an agent's own pages (back) it returns to the Agents page
+    var x = agEl("button", "ag-x"); x.type = "button"; x.title = back ? "Back to agents (Esc)" : "Close (Esc)"; x.setAttribute("aria-label", back ? "Back to agents" : "Close agents");
+    x.innerHTML = agSvg('<path d="M6 6l12 12M18 6L6 18"/>');
+    x.addEventListener("click", function () { if (back) back(); else agentsClose(); });
+    return x;
+  }
+  function agentAvatar(a, size) { // the agent's picture: your own upload, else its engraved medallion (see agArt)
+    var px = { xs: 18, sm: 28, md: 64, xl: 76, lg: 112, hero: 132 }[size] || 40;
+    var s = document.createElement("span"); s.className = "ag-av" + (size ? " ag-" + size : ""); s.setAttribute("aria-hidden", "true");
+    s.style.setProperty("--ag", a.color || "#7c8cff");
+    var im = document.createElement("img"); im.alt = ""; im.draggable = false;
+    im.src = a.image || agPin(a, "o") || agArt(agSpec(a), Math.round(px * Math.max(2, window.devicePixelRatio || 1)));
+    s.appendChild(im);
+    return s;
+  }
+  function agMeta(a) { return agModel(a.model) + " · " + (a.builtin ? agCatName(a.category) : "Yours"); }
+  function agentRow(a, i) {
+    var row = agEl("button", "ag-item"); row.type = "button"; row.setAttribute("role", "listitem"); row.style.animationDelay = Math.min(i * 16, 240) + "ms";
+    row.setAttribute("aria-label", a.name + ": " + (a.desc || ""));
+    row.appendChild(agentAvatar(a));
+    var tx = agEl("span", "ag-itxt");
+    tx.appendChild(agEl("span", "ag-name", a.name));
+    tx.appendChild(agEl("span", "ag-desc", a.desc || "Your own agent."));
+    row.appendChild(tx);
+    row.appendChild(agEl("span", "ag-sig", agModel(a.model)));
+    row.insertAdjacentHTML("beforeend", '<span class="ag-chev">' + agSvg('<path d="M9 6l6 6-6 6"/>') + "</span>");
+    row.addEventListener("click", function () { agentPage(a); });
+    return row;
+  }
+  function agPanel(title, count, rows, cls, tag) {
+    var sec = agEl("section", "ag-section" + (cls ? " " + cls : ""));
+    var h = agEl("h3", "ag-sec"); h.appendChild(agEl("span", "", title)); if (count != null) h.appendChild(agEl("span", "ag-count", String(count)));
+    sec.appendChild(h);
+    if (tag) sec.appendChild(agEl("p", "ag-tag", tag));
+    var p = agEl("div", "ag-panel"); p.setAttribute("role", "list");
+    rows.forEach(function (r) { p.appendChild(r); });
+    sec.appendChild(p);
+    return sec;
+  }
+  function agBtn(cls, label, icon, fn) {
+    var b = agEl("button", cls); b.type = "button";
+    if (icon) b.innerHTML = agSvg(icon);
+    if (label) b.appendChild(agEl("span", "", label));
+    if (fn) b.addEventListener("click", fn);
+    return b;
+  }
+  var AG_ORDER = ["work", "learn", "life", "create"];
+  function agSorted() {   // ready-made agents by category, then your own
+    return agents.filter(function (a) { return a.builtin; }).sort(function (x, y) { return AG_ORDER.indexOf(x.category) - AG_ORDER.indexOf(y.category); })
+      .concat(agents.filter(function (a) { return !a.builtin; }));
+  }
+  function agPortrait(a, w) { return a.image || agPin(a, "p") || agArt(agSpec(a), w || 480); }
+  function agCatLabel(a) { return a.builtin ? agCatName(a.category) : "Yours"; }
+  var agSlideId = null;
+  function agSlider(list) {   // the top of the Agents page: one big agent, the next ones peek out on both sides
+    var w = agEl("section", "ag-slider"); w.setAttribute("aria-label", "Agents slider");
+    var ghost = agEl("div", "ag-ghost"); ghost.setAttribute("aria-hidden", "true");
+    var stage = agEl("div", "ag-stage"), under = agEl("div", "ag-under");
+    w.appendChild(ghost); w.appendChild(stage); w.appendChild(under);
+    var i = Math.max(0, list.findIndex(function (a) { return a.id === agSlideId; })), n = list.length;
+    function card(k, cls) {
+      var a = list[(k + n) % n], c = agEl("button", "ag-scard " + cls); c.type = "button";
+      c.setAttribute("aria-label", a.name); c.tabIndex = cls === "on" ? -1 : 0;
+      var im = agEl("img"); im.alt = ""; im.draggable = false; im.src = agPortrait(a); c.appendChild(im);
+      if (cls !== "on") c.addEventListener("click", function () { go(k - i); });
+      return c;
+    }
+    function draw() {
+      var a = list[i]; agSlideId = a.id;
+      ghost.textContent = a.name;
+      stage.textContent = "";
+      if (n > 4) { stage.appendChild(card(i - 2, "l2")); stage.appendChild(card(i + 2, "r2")); }
+      if (n > 1) { stage.appendChild(card(i - 1, "l")); stage.appendChild(card(i + 1, "r")); }
+      stage.appendChild(card(i, "on"));
+      if (n > 1) {
+        stage.appendChild(agBtn("ag-sarr prev", "", '<path d="M15 6l-6 6 6 6"/>', function () { go(-1); }));
+        stage.appendChild(agBtn("ag-sarr next", "", '<path d="M9 6l6 6-6 6"/>', function () { go(1); }));
+        stage.querySelector(".prev").setAttribute("aria-label", "Previous agent"); stage.querySelector(".next").setAttribute("aria-label", "Next agent");
+      }
+      under.textContent = "";
+      var box = agEl("div", "ag-utxt");
+      box.appendChild(agEl("div", "ag-ukick", agCatLabel(a) + " agent \u00b7 " + agModel(a.model)));
+      box.appendChild(agEl("h2", "ag-uname", a.name));
+      box.appendChild(agEl("p", "ag-udesc", a.desc || "Your own agent."));
+      var acts = agEl("div", "ag-uacts");
+      acts.appendChild(agBtn("ag-btn ag-primary ag-pill", "Chat with " + a.name, "", function () { agentStart(a); }));
+      acts.appendChild(agBtn("ag-btn ag-pill", "Settings", "", function () { agentPage(a); }));
+      box.appendChild(acts); under.appendChild(box);
+      agSetArt(agPin(a, "bg") || "agents_art/home_bg.jpg");
+      if (agv) Array.prototype.forEach.call(agv.querySelectorAll(".ag-tile, .ag-nm"), function (t) { t.classList.toggle("on", t.dataset.id === a.id); });
+    }
+    function go(d) { i = ((i + d) % n + n) % n; draw(); }
+    w._go = go; w._show = function (id) { var k = list.findIndex(function (a) { return a.id === id; }); if (k >= 0) { i = k; draw(); } };
+    if (n) draw();
+    return w;
+  }
+  function agentName(a, i) {   // one name under the slider; click = show it in the slider
+    var b = agEl("button", "ag-item ag-nm" + (a.id === agSlideId ? " on" : ""), a.name); b.type = "button"; b.setAttribute("role", "listitem");
+    b.dataset.id = a.id; b.style.animationDelay = Math.min(i * 18, 260) + "ms"; b.title = a.desc || "";
+    b.addEventListener("click", function () { var sl = agv && agv.querySelector(".ag-slider"); if (sl && sl._show) sl._show(a.id); else agentPage(a); });
+    return b;
+  }
+  function newName() { var b = agEl("button", "ag-item ag-nm ag-newrow", "+ Create agent"); b.type = "button"; b.addEventListener("click", function () { agentEdit(null); }); return b; }
+  function agentTile(a, i) {   // one portrait card in the grid under the slider
+    var c = agEl("button", "ag-item ag-tile" + (a.id === agSlideId ? " on" : "")); c.type = "button"; c.setAttribute("role", "listitem");
+    c.dataset.id = a.id; c.style.animationDelay = Math.min(i * 14, 220) + "ms";
+    c.setAttribute("aria-label", a.name + ": " + (a.desc || ""));
+    var ph = agEl("span", "ag-tph"), im = agEl("img"); im.alt = ""; im.draggable = false; im.loading = "lazy"; im.src = agPortrait(a, 360);
+    ph.appendChild(im); c.appendChild(ph);
+    var box = agEl("span", "ag-tbox");   // the small box under the picture: name, a few words, model
+    box.appendChild(agEl("span", "ag-name", a.name));
+    box.appendChild(agEl("span", "ag-sig", agModel(a.model)));
+    c.appendChild(box);
+    c.addEventListener("click", function () {
+      var sl = agv && agv.querySelector(".ag-slider");
+      if (sl && sl._show) { sl._show(a.id); agv.scrollTo({ top: 0, behavior: "smooth" }); } else agentPage(a);
+    });
+    return c;
+  }
+  function agentsHome() {
+    if (!agv) return;
+    agv.textContent = ""; agv.scrollTop = 0;
+    agSetArt("agents_art/home_bg.jpg");
+    var inn = agEl("div", "ag-in ag-home");
+    var head = agEl("header", "ag-head"), ht = agEl("div", "ag-htxt");
+    ht.appendChild(agEl("h1", "ag-title", "Agents"));
+    ht.appendChild(agEl("p", "ag-lead", "Every agent on this PC. Open one to chat with it or change how it works."));
+    head.appendChild(ht);
+    var acts = agEl("div", "ag-acts");
+    var sl = agEl("label", "ag-search"); sl.innerHTML = agSvg('<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>');
+    var q = agEl("input"); q.type = "text"; q.placeholder = "Search agents"; q.value = agQuery; q.setAttribute("aria-label", "Search agents"); q.spellcheck = false;
+    sl.appendChild(q); acts.appendChild(sl);
+    acts.appendChild(agBtn("ag-btn ag-create", "Create agent", '<path d="M12 5v14M5 12h14"/>', function () { agentEdit(null); }));
+    acts.appendChild(agClose());
+    head.appendChild(acts);
+    inn.appendChild(head);
+    var slider = agSlider(agSorted());
+    inn.appendChild(slider);
+    agv._slide = function (d) { if (slider.isConnected) slider._go(d); };
+    var tabs = agEl("div", "ag-tabs"); tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Show");
+    AG_CATS.forEach(function (c) {
+      var b = agEl("button", "ag-tab" + (agCat === c[0] ? " on" : ""), c[1]); b.type = "button"; b.dataset.c = c[0]; b.setAttribute("role", "tab");
+      b.addEventListener("click", function () {
+        agCat = c[0];
+        Array.prototype.forEach.call(tabs.children, function (x) { x.classList.toggle("on", x.dataset.c === agCat); });
+        fill();
+      });
+      tabs.appendChild(b);
+    });
+    var bar = agEl("div", "ag-catbar"); bar.appendChild(tabs);   // under the slider: category buttons and the agents' names (no pictures, the slider has them)
+    inn.appendChild(bar);
+    var body = agEl("div", "ag-body"); inn.appendChild(body);
+    function newCard() {
+      var nw = agEl("button", "ag-item ag-tile ag-newrow"); nw.type = "button";
+      nw.innerHTML = '<span class="ag-newav">' + agSvg('<path d="M12 5v14M5 12h14"/>') + "</span>";
+      var nb = agEl("span", "ag-tbox"); nb.appendChild(agEl("span", "ag-name", "Create agent")); nb.appendChild(agEl("span", "ag-tnew", "Give it a name, a job and a picture."));
+      nw.appendChild(nb);
+      nw.addEventListener("click", function () { agentEdit(null); });
+      return nw;
+    }
+    function fill() {
+      body.textContent = "";
+      var words = agQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      function hit(a) { var hay = (a.name + " " + (a.desc || "") + " " + agCatLabel(a)).toLowerCase(); return words.every(function (w) { return hay.indexOf(w) >= 0; }); }
+      function show(a) { return words.length || agCat === "all" || (agCat === "mine" ? !a.builtin : a.builtin && a.category === agCat); }   // a search looks everywhere
+      var list = agSorted().filter(function (a) { return show(a) && hit(a); });
+      var names = agEl("div", "ag-names"); names.setAttribute("role", "list");
+      list.forEach(function (a, i) { names.appendChild(agentName(a, i)); });
+      if (!words.length && agCat === "mine") names.appendChild(newName());
+      if (names.children.length) body.appendChild(names);
+      if (!list.length && words.length) body.appendChild(agEl("div", "ag-none", "No agent matches \u201c" + agQuery + "\u201d."));
+    }
+    q.addEventListener("input", function () { agQuery = q.value.trim(); fill(); });
+    fill();
+    agv.appendChild(inn);
+    agv.focus({ preventScroll: true });   // keys (Tab, Esc) work at once, without a ring on a row
+  }
+  function agCrumbs(parts) { // Agents > Name > ...; every part but the last goes back
+    var c = agEl("nav", "ag-crumb"); c.setAttribute("aria-label", "Path");
+    parts.forEach(function (p, i) {
+      if (i) c.insertAdjacentHTML("beforeend", agSvg('<path d="M9 6l6 6-6 6"/>'));
+      if (p[1]) { var b = agEl("button", "ag-back", p[0]); b.type = "button"; b.addEventListener("click", p[1]); c.appendChild(b); }
+      else c.appendChild(agEl("span", "", p[0]));
+    });
+    return c;
+  }
+  function agMenu(anchor, items) { // a small menu under a button (Make a copy, Edit, Delete / models)
+    var old = document.querySelector(".ag-menu"); if (old) { old.remove(); if (old._for === anchor) return; }
+    var m = agEl("div", "ag-menu"); m.setAttribute("role", "menu"); m._for = anchor;
+    items.forEach(function (it) {
+      if (it.group) { m.appendChild(agEl("div", "ag-mgroup", it.group)); return; }
+      var b = agEl("button", "ag-mitem" + (it.danger ? " danger" : "") + (it.on ? " on" : ""), it.label); b.type = "button"; b.setAttribute("role", "menuitem");
+      if (it.note) b.appendChild(agEl("span", "ag-mnote", it.note));
+      b.addEventListener("click", function () { m.remove(); it.fn(); });
+      m.appendChild(b);
+    });
+    agv.appendChild(m);
+    var r = anchor.getBoundingClientRect(), vr = agv.getBoundingClientRect();
+    var left = Math.min(r.right - vr.left - m.offsetWidth, vr.width - m.offsetWidth - 12);
+    m.style.left = Math.max(12, left) + "px";
+    var top = r.bottom - vr.top + agv.scrollTop + 6;
+    if (r.bottom + m.offsetHeight + 12 > window.innerHeight) top = r.top - vr.top + agv.scrollTop - m.offsetHeight - 6;
+    m.style.top = Math.max(8, top) + "px";
+    setTimeout(function () {
+      function off(e) { if (!m.contains(e.target) && e.target !== anchor) { m.remove(); document.removeEventListener("mousedown", off, true); } }
+      document.addEventListener("mousedown", off, true);
+    }, 0);
+  }
+  function agModelMenu(a, anchor) {
+    var items = [], last = "";
+    MODES.forEach(function (m) {
+      if (m.id === "polish" || m.id === "big") return;
+      var g = m.group || "Models"; if (g !== last) { items.push({ group: g }); last = g; }
+      items.push({ label: (m.full || m.label || m.id).replace(/^Claude /, ""), on: m.id === a.model, fn: function () {
+        api.agent_set_model(a.id, m.id).then(function (r) {
+          if (!r || !r.ok) { toast("Could not change the model."); return; }
+          agentsLoad().then(function () { var x = agentById(a.id) || r.agent; if (agv) agentPage(x); toast(x.name + " now uses " + agModel(x.model) + "."); });
+        });
+      } });
+    });
+    agMenu(anchor, items);
+  }
+  function agentPage(a) {   // the agent's own page = one glass sheet: its portrait with name and buttons on the left, settings on the right
+    if (!agv) return;
+    agv.textContent = ""; agv.scrollTop = 0;
+    agSetArt(agPin(a, "bg") || "agents_art/home_bg.jpg");
+    var inn = agEl("div", "ag-in ag-detail ag-sheetpage"); inn.style.setProperty("--ag", a.color || "#7c8cff");
+    var top = agEl("div", "ag-top");
+    top.appendChild(agCrumbs([["Agents", agentsHome], [a.name]]));
+    top.appendChild(agClose(function () { agSlideId = a.id; agentsHome(); }));
+    inn.appendChild(top);
+    var sheet = agEl("div", "ag-sheet"), left = agEl("div", "ag-sleft"), right = agEl("div", "ag-sright");
+    var pim = agEl("img"); pim.alt = ""; pim.draggable = false; pim.src = agPortrait(a, 720); left.appendChild(pim);
+    var hero = agEl("div", "ag-hero"), txt = agEl("div", "ag-htxt");
+    var kick = agEl("p", "ag-sigline", (a.builtin ? agCatName(a.category) + " agent" : "Your agent") + " \u00b7 ");
+    kick.appendChild(agEl("span", "ag-badge" + (a.builtin ? "" : " mine"), a.builtin ? "Ready to use" : "Yours"));
+    txt.appendChild(kick);
+    txt.appendChild(agEl("h1", "ag-title", a.name));
+    txt.appendChild(agEl("p", "ag-lead", a.desc || "Your own agent."));
+    hero.appendChild(txt);
+    var acts = agEl("div", "ag-hacts");
+    acts.appendChild(agBtn("ag-btn ag-primary ag-pill", "Chat with " + a.name, "", function () { agentStart(a); }));
+    var more = agBtn("ag-btn ag-sq ag-pill", a.builtin ? "Make a copy" : "", a.builtin ? "" : '<circle cx="6" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18" cy="12" r="1.3"/>');
+    more.title = "More"; more.setAttribute("aria-label", "More"); more.setAttribute("aria-haspopup", "menu");
+    more.addEventListener("click", function () {
+      agMenu(more, a.builtin ? [{ label: "Make a copy", note: "to change it", fn: function () { agentEdit(a, true); } }]
+        : [{ label: "Edit", fn: function () { agentEdit(a); } }, { label: "Make a copy", fn: function () { agentEdit(a, true); } }, { label: "Delete", danger: true, fn: function () { agentDelete(a); } }]);
+    });
+    acts.appendChild(more);
+    hero.appendChild(acts);
+    left.appendChild(hero);
+    function setRow(label, sub, value, onClick) {
+      var r = agEl(onClick ? "button" : "div", "ag-row" + (onClick ? " ag-ask" : "")); if (onClick) { r.type = "button"; r.addEventListener("click", function () { onClick(r); }); }
+      var l = agEl("span", "ag-rl"); l.appendChild(agEl("span", "ag-rt", label)); if (sub) l.appendChild(agEl("span", "ag-rs", sub));
+      r.appendChild(l);
+      if (value) r.appendChild(agEl("span", "ag-rv", value));
+      if (onClick) r.insertAdjacentHTML("beforeend", agSvg('<path d="M9 6l6 6-6 6"/>'));
+      return r;
+    }
+    var edit = a.builtin ? function () { agentEdit(a, true); } : function () { agentEdit(a); };
+    right.appendChild(agPanel("How it thinks", null, [
+      setRow("AI model", "Its new chats start on this", agModel(a.model), function (r) { agModelMenu(a, r.querySelector(".ag-rv") || r); }),
+      setRow("Memory", "What Atlas knows about you is shared with every agent", "Shared")]));
+    right.appendChild(agPanel("Who it is", null, [
+      setRow("Instructions", "What it is told at the start of every chat", "", function () { agentInstr(a); }),
+      setRow("Name and picture", a.builtin ? "Make a copy to change it" : "", a.name, edit)]));
+    var full = typeof isChatMode !== "function" || isChatMode(a.model);
+    right.appendChild(agPanel("What it can use", null, [full ? setRow("Everything Atlas can do", "Web, files and commands, the preview panel, pictures and reminders", "On")
+                                                           : setRow("Chat", "This model answers in the chat. Pick a Claude model for web, files and PC work", "Chat only")]));
+    if (a.starters && a.starters.length) {   // the questions as ice glass pills; one click starts the chat
+      var sec = agEl("section", "ag-section ag-asks"), h = agEl("h3", "ag-sec"); h.appendChild(agEl("span", "", "Try asking")); sec.appendChild(h);
+      var pl = agEl("div", "ag-askpills");
+      a.starters.forEach(function (t) { var b = agEl("button", "ag-row ag-askpill", t.trim()); b.type = "button"; b.addEventListener("click", function () { agentStart(a, t); }); pl.appendChild(b); });
+      sec.appendChild(pl); right.appendChild(sec);
+    }
+    sheet.appendChild(left); sheet.appendChild(right);
+    inn.appendChild(sheet);
+    agv.appendChild(inn);
+    agv.focus({ preventScroll: true });
+  }
+  function agentInstr(a) { // its instructions on their own page (like Hermes): read for ready-made agents, edit for yours
+    if (!agv) return;
+    agv.textContent = ""; agv.scrollTop = 0;
+    var inn = agEl("div", "ag-in ag-detail");
+    var top = agEl("div", "ag-top");
+    top.appendChild(agCrumbs([["Agents", agentsHome], [a.name, function () { agentPage(agentById(a.id) || a); }], ["Instructions"]]));
+    top.appendChild(agClose(function () { agSlideId = a.id; agentsHome(); }));
+    inn.appendChild(top);
+    inn.appendChild(agEl("h1", "ag-title", "Instructions"));
+    inn.appendChild(agEl("p", "ag-lead", "What " + a.name + " is told at the start of every chat. Changes apply to new chats."));
+    var box = agEl("div", "ag-panel ag-editor");
+    var ta = agEl("textarea"); ta.value = a.instructions || ""; ta.spellcheck = true; ta.setAttribute("aria-label", "Instructions");
+    ta.placeholder = "How it should work, in your own words. Empty = it simply follows its description.";
+    if (a.builtin) ta.readOnly = true;
+    box.appendChild(ta);
+    var foot = agEl("div", "ag-efoot");
+    var cnt = agEl("span", "ag-sig"); foot.appendChild(cnt);
+    function count() { cnt.textContent = "Characters: " + ta.value.length; }
+    ta.addEventListener("input", count); count();
+    if (a.builtin) foot.appendChild(agBtn("ag-btn", "Make a copy to change it", "", function () { agentEdit(a, true); }));
+    else {
+      var save = agBtn("ag-btn ag-primary", "Save", "", function () {
+        save.disabled = true;
+        api.agent_update(a.id, { instructions: ta.value.trim() }).then(function (r) {
+          save.disabled = false;
+          if (!r || !r.ok) { toast((r && r.error) || "Could not save."); return; }
+          agentsLoad().then(function () { a = agentById(a.id) || r.agent; toast("Saved. New chats use it."); });
+        });
+      });
+      foot.appendChild(save);
+    }
+    box.appendChild(foot);
+    inn.appendChild(box);
+    agv.appendChild(inn);
+    if (!a.builtin) ta.focus(); else agv.focus({ preventScroll: true });
+  }
+  /* Create / edit an agent (like Hermes' New agent): picture (artwork in a colour, or your own upload), name,
+     what it does, and under Advanced the instructions and the model. A ready-made agent can be copied, then changed. */
+  function agentEdit(a, copy) {
+    var isNew = !a || copy, prev = document.activeElement;
+    var st = { color: a ? a.color : AG_COLORS[0][0], color2: a ? (a.color2 || a.color) : AG_COLORS[0][1],
+               icon: "art-" + (a ? agSpec(a).seed : Math.floor(Math.random() * 2048)), image: a ? (a.image || "") : "", tab: a && a.image ? "up" : "art" }, page = 0;
+    if (typeof ovSuspend === "function") ovSuspend();
+    var back = agEl("div", "modal-back ag-dlg-back");
+    var card = agEl("div", "ag-dlg"); card.setAttribute("role", "dialog"); card.setAttribute("aria-modal", "true"); card.setAttribute("aria-labelledby", "agDlgT");
+    var hd = agEl("div", "ag-dhead");
+    var ttl = agEl("h2", "ag-title", isNew ? (copy ? "Copy " + a.name : "New agent") : "Edit agent"); ttl.id = "agDlgT";
+    hd.appendChild(ttl);
+    hd.appendChild(agEl("p", "", "A named helper with its own job, instructions and model."));
+    var xb = agEl("button", "ag-x"); xb.type = "button"; xb.setAttribute("aria-label", "Close"); xb.innerHTML = agSvg('<path d="M6 6l12 12M18 6L6 18"/>');
+    hd.appendChild(xb);
+    card.appendChild(hd);
+    var bodyEl = agEl("div", "ag-dbody");
+    var prevWrap = agEl("div", "ag-prev"); bodyEl.appendChild(prevWrap);
+    var look = agEl("div", "ag-look");
+    var seg = agEl("div", "ag-seg"); seg.setAttribute("role", "tablist");
+    var tArt = agEl("button", "", "Artwork"), tUp = agEl("button", "", "Upload");
+    [tArt, tUp].forEach(function (b) { b.type = "button"; b.setAttribute("role", "tab"); seg.appendChild(b); });
+    tArt.addEventListener("click", function () { st.tab = "art"; st.image = ""; paint(true); });
+    tUp.addEventListener("click", function () { st.tab = "up"; paint(); });
+    look.appendChild(seg);
+    var artBox = agEl("div", "ag-artbox");
+    var sw = agEl("div", "ag-sw"); sw.setAttribute("role", "radiogroup"); sw.setAttribute("aria-label", "Colours");
+    AG_COLORS.forEach(function (c) {
+      var b = agEl("button", "ag-swb"); b.type = "button"; b.setAttribute("role", "radio"); b.title = "Colour";
+      b.style.setProperty("--ag", c[0]); b.style.setProperty("--ag2", c[1]);
+      b.addEventListener("click", function () { st.color = c[0]; st.color2 = c[1]; paint(true); });
+      b._c = c; sw.appendChild(b);
+    });
+    var shuf = agBtn("ag-btn ag-small", "Shuffle", '<path d="M4 7h3.5c4 0 5 10 9 10H20M4 17h3.5c1.6 0 2.7-1.6 3.6-3.5M14 9.5c.8-1.4 1.6-2.5 2.5-2.5H20M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5"/>', function () { page++; paint(true); });
+    shuf.title = "Show other pictures";
+    var row1 = agEl("div", "ag-picktop"); row1.appendChild(sw); row1.appendChild(shuf);
+    artBox.appendChild(row1);
+    var ic = agEl("div", "ag-arts"); ic.setAttribute("role", "radiogroup"); ic.setAttribute("aria-label", "Picture");
+    artBox.appendChild(ic);
+    look.appendChild(artBox);
+    var upBox = agEl("div", "ag-upbox");
+    var file = agEl("input"); file.type = "file"; file.accept = "image/png,image/jpeg,image/webp"; file.hidden = true;
+    var drop = agEl("button", "ag-drop"); drop.type = "button";
+    drop.innerHTML = agSvg('<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 15v3.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V15"/>');
+    drop.appendChild(agEl("span", "ag-dt", "Choose a picture"));
+    drop.appendChild(agEl("span", "ag-ds", "PNG, JPG or WebP. It is cropped to a circle."));
+    drop.addEventListener("click", function () { file.click(); });
+    var upErr = agEl("div", "ag-err");
+    var rm = agBtn("ag-btn ag-small", "Remove picture", "", function () { st.image = ""; paint(); });
+    upBox.appendChild(file); upBox.appendChild(drop); upBox.appendChild(upErr); upBox.appendChild(rm);
+    look.appendChild(upBox);
+    function takeFile(f) {
+      upErr.textContent = "";
+      if (!f) return;
+      if (!/^image\/(png|jpeg|webp)$/.test(f.type)) { upErr.textContent = "Use a PNG, JPG or WebP picture."; return; }
+      if (f.size > 25 * 1024 * 1024) { upErr.textContent = "That picture is too big (over 25 MB)."; return; }
+      var rd = new FileReader();
+      rd.onload = function () {
+        var img = new Image();
+        img.onload = function () { // square crop from the middle, 256 px, as a small JPG
+          var c = document.createElement("canvas"); c.width = c.height = 256;
+          var s = Math.min(img.naturalWidth, img.naturalHeight), x = (img.naturalWidth - s) / 2, y = (img.naturalHeight - s) / 2;
+          var g = c.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, 256, 256); g.drawImage(img, x, y, s, s, 0, 0, 256, 256);
+          st.image = c.toDataURL("image/jpeg", .86); st.tab = "up"; paint();
+        };
+        img.onerror = function () { upErr.textContent = "That picture could not be read."; };
+        img.src = rd.result;
+      };
+      rd.readAsDataURL(f);
+    }
+    file.addEventListener("change", function () { takeFile(file.files && file.files[0]); file.value = ""; });
+    drop.addEventListener("dragover", function (e) { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", function () { drop.classList.remove("over"); });
+    drop.addEventListener("drop", function (e) { e.preventDefault(); drop.classList.remove("over"); takeFile(e.dataTransfer.files && e.dataTransfer.files[0]); });
+    bodyEl.appendChild(look);
+    function field(label, el, hint) {
+      var w = agEl("label", "ag-field"); w.appendChild(agEl("span", "ag-flabel", label)); w.appendChild(el);
+      if (hint) w.appendChild(agEl("span", "ag-hint", hint));
+      return w;
+    }
+    var nameIn = agEl("input"); nameIn.type = "text"; nameIn.maxLength = 40; nameIn.placeholder = "e.g. Chef, Study buddy, Inbox helper"; nameIn.value = a ? (copy ? a.name + " (mine)" : a.name).slice(0, 40) : "";
+    var descIn = agEl("textarea"); descIn.rows = 2; descIn.maxLength = 200; descIn.placeholder = "What should this agent help with?"; descIn.value = a ? (a.desc || "") : "";
+    bodyEl.appendChild(field("Name", nameIn, "Shown in your chats and agent list."));
+    bodyEl.appendChild(field("Description", descIn));
+    var more = agEl("details", "ag-more"); if (copy || (a && a.instructions)) more.open = true;
+    var sm = agEl("summary", "", "Advanced"); more.appendChild(sm);
+    var insIn = agEl("textarea"); insIn.rows = 5; insIn.maxLength = 4000; insIn.placeholder = "How it should work, in your own words. Leave empty and it simply follows the description.";
+    insIn.value = a ? (a.instructions || "") : "";
+    more.appendChild(field("Instructions", insIn));
+    var sel = agEl("select", "ag-sel");
+    var groups = {};
+    MODES.forEach(function (m) {
+      if (m.id === "polish" || m.id === "big") return;
+      var gname = m.group || "Models", g = groups[gname];
+      if (!g) { g = groups[gname] = agEl("optgroup"); g.label = gname; sel.appendChild(g); }
+      var o = agEl("option", "", (m.full || m.label || m.id).replace(/^Claude /, "")); o.value = m.id; g.appendChild(o);
+    });
+    var want = a ? a.model : "claude";
+    if (!MODES.some(function (m) { return m.id === want; })) { var o2 = agEl("option", "", want); o2.value = want; sel.insertBefore(o2, sel.firstChild); }
+    sel.value = want;
+    more.appendChild(field("AI model", sel, "The model its new chats start with. You can still switch inside a chat."));
+    bodyEl.appendChild(more);
+    var err = agEl("div", "ag-err"); err.setAttribute("role", "alert"); bodyEl.appendChild(err);
+    card.appendChild(bodyEl);
+    var ft = agEl("div", "ag-dfoot");
+    var no = agBtn("ag-btn", "Cancel", "", null);
+    var ok = agBtn("ag-btn ag-primary", isNew ? "Create agent" : "Save", "", null);
+    ft.appendChild(no); ft.appendChild(ok);
+    card.appendChild(ft);
+    back.appendChild(card); document.body.appendChild(back);
+    requestAnimationFrame(function () { back.classList.add("show"); });
+    function paint(grid) {
+      prevWrap.textContent = "";
+      prevWrap.appendChild(agentAvatar({ id: "x", color: st.color, color2: st.color2, icon: st.icon, image: st.image }, "md"));
+      tArt.classList.toggle("on", st.tab === "art"); tUp.classList.toggle("on", st.tab === "up");
+      tArt.setAttribute("aria-selected", st.tab === "art" ? "true" : "false"); tUp.setAttribute("aria-selected", st.tab === "up" ? "true" : "false");
+      artBox.hidden = st.tab !== "art"; upBox.hidden = st.tab !== "up"; rm.hidden = !st.image;
+      drop.querySelector(".ag-dt").textContent = st.image ? "Choose another picture" : "Choose a picture";
+      Array.prototype.forEach.call(sw.children, function (b) { var on = b._c[0] === st.color && b._c[1] === st.color2; b.classList.toggle("on", on); b.setAttribute("aria-checked", on ? "true" : "false"); });
+      if (grid || !ic.children.length) {
+        ic.textContent = "";
+        var cur = +st.icon.slice(4), ns = [];
+        for (var k = 0; k < 24; k++) ns.push(((page * 3 + Math.floor(k / 8)) * 8 + (k % 8)) % 2048);   // each row: all 8 kinds, a new variant per row
+        if (page === 0 && ns.indexOf(cur) < 0) ns[cur % 8] = cur;   // the current picture is always on the first page
+        ns.forEach(function (n) {
+          var b = agEl("button", "ag-artb"); b.type = "button"; b.setAttribute("role", "radio"); b.title = "Picture"; b._n = n;
+          b.appendChild(agentAvatar({ id: "x", color: st.color, color2: st.color2, icon: "art-" + n }, "sm"));
+          b.addEventListener("click", function () { st.icon = "art-" + n; st.image = ""; paint(); });
+          ic.appendChild(b);
+        });
+      }
+      Array.prototype.forEach.call(ic.children, function (b) { var on = !st.image && "art-" + b._n === st.icon; b.classList.toggle("on", on); b.setAttribute("aria-checked", on ? "true" : "false"); });
+      ok.disabled = !nameIn.value.trim();
+    }
+    var closed = false;
+    function close() {
+      if (closed) return; closed = true;
+      document.removeEventListener("keydown", onKey, true);
+      back.classList.remove("show");
+      setTimeout(function () {
+        back.remove();
+        if (typeof ovResume === "function") ovResume();
+        if (prev && prev.focus && document.contains(prev)) { try { prev.focus({ preventScroll: true }); } catch (e) { /* ignore */ } }
+      }, 180);
+    }
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      else if (e.key === "Enter" && e.target === nameIn) { e.preventDefault(); save(); }
+    }
+    function save() {
+      if (ok.disabled) return;
+      err.textContent = "";
+      var data = { name: nameIn.value.trim(), desc: descIn.value.trim(), instructions: insIn.value.trim(), model: sel.value,
+                   color: st.color, color2: st.color2, icon: st.icon, image: st.image || "" };
+      if (isNew && copy && a.starters) data.starters = a.starters.slice(0, 4);
+      ok.disabled = true;
+      (isNew ? api.agent_create(data) : api.agent_update(a.id, data)).then(function (r) {
+        if (!r || !r.ok) { err.textContent = (r && r.error) || "Could not save the agent."; ok.disabled = false; return; }
+        close();
+        agentsLoad().then(function () {
+          Object.keys(chatAgent).forEach(function (k) { if (chatAgent[k] && chatAgent[k].id === r.agent.id) chatAgent[k] = agentById(r.agent.id) || r.agent; });
+          if (agv) agentPage(agentById(r.agent.id) || r.agent);
+          agentPaint(); renderSessions();
+          toast(isNew ? r.agent.name + " is ready." : "Saved.");
+        });
+      }).catch(function () { err.textContent = "Could not save the agent."; ok.disabled = false; });
+    }
+    document.addEventListener("keydown", onKey, true);
+    nameIn.addEventListener("input", paint);
+    xb.addEventListener("click", close); no.addEventListener("click", close); ok.addEventListener("click", save);
+    back.addEventListener("mousedown", function (e) { if (e.target === back) close(); });
+    paint();
+    setTimeout(function () { nameIn.focus(); if (copy) nameIn.select(); }, 30);
+  }
+  function agentDelete(a) {
+    askConfirm({ title: "Delete " + a.name + "?", text: "The agent is removed. Its chats stay, as normal chats.", ok: "Delete", danger: true }).then(function (yes) {
+      if (!yes) return;
+      api.agent_delete(a.id).then(function (r) {
+        if (!r || !r.ok) { toast("Could not delete this agent."); return; }
+        Object.keys(chatAgent).forEach(function (k) { if (chatAgent[k] && chatAgent[k].id === a.id) delete chatAgent[k]; });
+        agentsLoad().then(function () { if (agv) agentsHome(); agentPaint(); renderSessions(); toast(a.name + " was deleted."); });
+      });
+    });
+  }
+  function agentStart(a, text) {
+    agentsClose(true);
+    return newChat().then(function () {
+      var sid = currentId; if (!sid) return;
+      return api.agent_bind(sid, a.id).then(function (r) {
+        if (!r || !r.ok) { toast("Could not start a chat with " + a.name + "."); return; }
+        chatAgent[sid] = a;
+        var m = MODES.filter(function (x) { return x.id === a.model; })[0];
+        if (m && !window.atlasCloud && currentId === sid) { setMode(m); keepMode(sid, m.id); }
+        if (currentId !== sid) return;
+        freshStart(); agentPaint();
+        if (text) putInInput(text);
+      });
+    });
+  }
+  function agentFlyRect() { var av = document.querySelector("#main.agent-chat #agentHello .ag-av"); return av && av.offsetWidth ? av.getBoundingClientRect() : null; }
+  function agentStage(empty, from) {   // an agent chat: its background behind the empty chat; once you write, the background fades and its picture moves to a corner
+    var main = $("main"); if (!main) return;
+    var a = agentFor(currentId), bg = $("agentBg"), fl = $("agentFloat");
+    if (!bg) { bg = agEl("div"); bg.id = "agentBg"; bg.setAttribute("aria-hidden", "true"); main.insertBefore(bg, main.firstChild); }
+    if (!fl) {
+      fl = agEl("button"); fl.id = "agentFloat"; fl.type = "button"; fl.hidden = true;
+      fl.addEventListener("click", function () { var x = agentFor(currentId); if (x) agentsOpen(x.id); });
+      main.appendChild(fl);
+    }
+    var art = a ? agPin(a, "bg") || a.image || "" : "";
+    if (a && bg.dataset.id !== a.id) { bg.dataset.id = a.id; bg.style.setProperty("--agbg", art ? 'url("' + art + '")' : "none"); }
+    main.classList.toggle("ag-bg-on", !!(a && empty && art));
+    var show = !!(a && !empty);
+    if (!show) { fl.hidden = true; fl.classList.remove("in"); return; }
+    if (fl.dataset.id !== a.id) {
+      fl.dataset.id = a.id; fl.textContent = ""; fl.appendChild(agentAvatar(a, "md"));
+      fl.title = a.name + ": see what it does"; fl.setAttribute("aria-label", a.name + " agent");
+    }
+    var was = !fl.hidden; fl.hidden = false;
+    if (was || calmMotion) return;
+    if (from) {   // fly from the big picture in the middle to the corner
+      var to = fl.getBoundingClientRect(), sc = from.width / (to.width || 1);
+      fl.style.transition = "none"; fl.style.transformOrigin = "0 0";
+      fl.style.transform = "translate(" + (from.left - to.left) + "px," + (from.top - to.top) + "px) scale(" + sc + ")";
+      void fl.offsetWidth;
+      fl.style.transition = "transform .6s cubic-bezier(.2,.75,.15,1)"; fl.style.transform = "";
+      setTimeout(function () { fl.style.transition = ""; fl.style.transformOrigin = ""; }, 650);
+    } else { fl.classList.remove("in"); void fl.offsetWidth; fl.classList.add("in"); }   // an older agent chat: a small pop
+  }
+  function agentPaint() { // this chat's agent: name in the message box, its own welcome and ideas while the chat is empty
+    var a = agentFor(currentId), main = $("main");
+    main.classList.toggle("agent-chat", !!a);
+    var chip = $("agentChip");
+    if (!chip) {
+      chip = agEl("button"); chip.id = "agentChip"; chip.type = "button";
+      chip.addEventListener("click", function () { var x = agentFor(currentId); if (x) agentsOpen(x.id); });
+      var tools = document.querySelector("#composer .cmp-tools .mode-pick:not(.att-pick)");
+      if (tools) tools.parentNode.insertBefore(chip, tools);
+    }
+    chip.hidden = !a; chip.textContent = "";
+    if (a) { chip.appendChild(agentAvatar(a, "xs")); chip.appendChild(agEl("span", "", a.name)); chip.title = a.name + " agent: see what it does"; }
+    var hello = $("agentHello");
+    if (!hello) { hello = agEl("div"); hello.id = "agentHello"; var w = $("welcome"); if (w) w.appendChild(hello); }
+    hello.textContent = "";
+    var chips = $("agentChips");
+    if (!chips) {
+      chips = agEl("div"); chips.id = "agentChips"; chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "Ideas");
+      var sc = $("startChips"); if (sc) sc.parentNode.insertBefore(chips, sc.nextSibling);
+    }
+    chips.textContent = "";
+    paintPlaceholder();
+    agentStage(main.classList.contains("is-empty"), null);
+    if (!a) return;
+    hello.style.setProperty("--ag", a.color || "#7c8cff"); hello.style.setProperty("--ag2", a.color2 || a.color || "#c86bff");
+    hello.appendChild(agentAvatar(a, "hero"));
+    hello.appendChild(agEl("h1", "ag-hname-c", a.name));
+    hello.appendChild(agEl("p", "ag-hdesc", a.desc || "Your own agent."));
+    (a.starters || []).forEach(function (t) {
+      var b = agEl("button", "start-chip ag-idea", t.trim()); b.type = "button"; b.title = t.trim();
+      b.addEventListener("click", function () { putInInput(t); });
+      chips.appendChild(b);
+    });
+  }
+  // mouse back/forward buttons (and the browser Back key): over the preview they move through its pages,
+  // elsewhere Back closes what is open on top (agent page > Agents > All chats) or returns to the chat you were in before
+  function navGo(dir) {
+    if (dir < 0) {
+      if (cv) { connClose(); return; }
+      if (agv) { if (agv.querySelector(".ag-back")) agentsHome(); else agentsClose(); return; }
+      if ($("histView")) { histClose(); return; }
+      var to = navBack.pop(); while (to && !sessions.some(function (x) { return x.id === to; })) to = navBack.pop();
+      if (to) { if (currentId) navFwd.push(currentId); navStep = true; try { openSession(to); } finally { navStep = false; } }
+    } else {
+      var fw = navFwd.pop(); while (fw && !sessions.some(function (x) { return x.id === fw; })) fw = navFwd.pop();
+      if (fw) { if (currentId) navBack.push(currentId); navStep = true; try { openSession(fw); } finally { navStep = false; } }
+    }
+  }
+  function navButton(e, dir) {
+    var pv = $("preview");
+    if (pv && pv.contains(e.target) && $("pvBack")) { (dir < 0 ? $("pvBack") : $("pvFwd")).click(); return; }
+    if (document.querySelector(".modal-back")) return;
+    navGo(dir);
+  }
+  document.addEventListener("mouseup", function (e) {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault(); navButton(e, e.button === 3 ? -1 : 1);
+  });
+  document.addEventListener("mousedown", function (e) { if (e.button === 3 || e.button === 4) e.preventDefault(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "BrowserBack" || e.key === "BrowserForward") { e.preventDefault(); navButton(e, e.key === "BrowserBack" ? -1 : 1); }
+  });
+  window.atlasAgents = { toggle: function () { if (agv && !agv.querySelector(".ag-back")) agentsClose(); else agentsOpen(); },
+                         isOpen: function () { return !!agv || !!cv; }, close: function () { agentsClose(); connClose(); } };
+  document.addEventListener("keydown", function (e) {
+    if (!agv || e.key !== "Escape" || document.querySelector(".modal-back")) return;
+    e.preventDefault(); e.stopPropagation(); // Esc closes the agents page first; it must not stop a running answer
+    if (agv.querySelector(".ag-back")) agentsHome(); else agentsClose();
+  }, true);
   var searchBtn = $("searchChat");
   if (searchBtn) searchBtn.addEventListener("click", function () { if (!api) { toast("One moment, still loading."); return; } histOpen(); });
   document.addEventListener("keydown", function (e) { /* Ctrl+K: search your chats */
@@ -1361,7 +2541,7 @@
       return api.delete_session(s.id).then(function (ok) {
         if (!ok) toast("Could not delete this chat.");
         else {
-          setRunning(s.id, false);
+          setRunning(s.id, false); chatGone(s.id);
           if (currentId === s.id) { currentId = null; messagesEl.textContent = ""; }
         }
         return refreshSessions();
@@ -1380,33 +2560,79 @@
   /* A saved message. The internal [Who] tag is dropped; [App] = an error Atlas showed, [Note] = "Stopped." */
   function showStored(m) {
     var raw = m.text || "";
-    if (m.role === "user") { addBubble("user", raw); return; }
+    if (m.role === "user") {
+      var pm = /\s*\[(\d+) picture\(s\)(?::\s*([^\]]*))?\]\s*$/.exec(raw);   // pictures you sent: show them, not a tag
+      if (!pm) { addBubble("user", raw); return; }
+      var ub = addBubble("user", raw.slice(0, pm.index)), names = (pm[2] || "").split("|").filter(Boolean), first = ub.firstChild;
+      if (names.length && api && api.chat_picture) names.forEach(function (n) {
+        var im = document.createElement("img"); im.alt = "Sent picture"; ub.insertBefore(im, first);
+        api.chat_picture(n).then(function (r) { if (r && r.url) im.src = r.url; else im.remove(); }).catch(function () { im.remove(); });
+      });
+      else { var c = document.createElement("span"); c.className = "u-file"; c.textContent = pm[1] + (pm[1] === "1" ? " picture" : " pictures"); ub.appendChild(c); }
+      return;
+    }
     var tag = (/^\[([A-Za-z]+)\]\s?/.exec(raw) || [])[1];
     addBubble("assistant", raw.replace(/^\[[A-Za-z]+\]\s?/, ""), tag === "App" ? "error" : tag === "Note" ? "note" : null);
   }
+  /* A long chat: the older messages are drawn in small batches above, so opening never freezes the window
+     and what you are looking at does not move. */
+  function olderIn(id, older) {
+    var end = older.length;
+    (function step() {
+      if (currentId !== id) return;
+      var from = Math.max(0, end - 40), live = messagesEl, box = document.createElement("div");
+      messagesEl = box;
+      try { older.slice(from, end).forEach(showStored); } finally { messagesEl = live; }
+      var h = live.scrollHeight, frag = document.createDocumentFragment();
+      while (box.firstChild) frag.appendChild(box.firstChild);
+      live.insertBefore(frag, live.firstChild);
+      live.scrollTop += live.scrollHeight - h;
+      end = from;
+      if (end > 0) setTimeout(step, 16); else { workRestore(id); whoRestore(id); changesRestore(id); }
+    })();
+  }
   /* Open a chat. If it is still working (maybe started before you switched away), its live state comes back:
      text so far, step lines and the running timer. The work of the chat you leave keeps going. */
+  var navBack = [], navFwd = [], navStep = false;   // chats you were in, for the mouse back/forward buttons
+  /* incognito: this chat is never listed or searchable and is deleted (by app.py) once you leave it */
+  var incogId = "";
+  function incogPaint() {
+    var on = !!incogId && currentId === incogId;
+    document.body.classList.toggle("incog", on);
+    var b = $("incogChat"); if (b) b.setAttribute("aria-pressed", on ? "true" : "false");
+    var pl = $("incogPill"); if (pl) pl.hidden = !on;
+    var ic = $("incogClose"); if (ic) ic.hidden = !on;
+    paintPlaceholder();
+  }
+  var openSeq = 0;
   function openSession(id) {
-    histClose(true);
+    if (currentId && currentId === incogId && id !== incogId) { navBack = navBack.filter(function (x) { return x !== incogId; }); chatGone(incogId); incogId = ""; }
+    if (!navStep && currentId && currentId !== id && currentId !== incogId) { navBack.push(currentId); if (navBack.length > 50) navBack.shift(); navFwd = []; }
+    histClose(true); agentsClose(true);
     if (view) view.detach();
     currentId = id;
+    incogPaint();
     modeFor(id);
+    trayKey = ""; trayPaint(null); setTimeout(trayPoll, 0);
     sideSwitch(id);
+    agentPaint();
     messagesEl.textContent = "";
     messagesEl.classList.add("loading"); // no front-page flash while the chat loads
-    stick = true;
+    stick = true; settle();
     renderSessions(); paintBusy();
+    var n = ++openSeq;   // coming back to a chat before its first load is done: only the newest load may draw
     return api.open_chat(id).then(function (data) {
-      if (currentId !== id) return;
+      if (currentId !== id || n !== openSeq) return;
       if (!data || data.error) { addBubble("assistant", "This chat could not be opened.", "error"); return; }
-      (data.messages || []).forEach(showStored);
-      workRestore(id);
+      var all = data.messages || [], cut = Math.max(0, all.length - 40);
+      all.slice(cut).forEach(showStored); // what you see first is drawn at once
+      if (cut) olderIn(id, all.slice(0, cut)); else { workRestore(id); whoRestore(id); changesRestore(id); }
       if (data.run) attachRun(id, data.run).start(); else setRunning(id, false);
       qPaint();
       scrollDown(true);
     }).catch(function () {
-      if (currentId === id) addBubble("assistant", "This chat could not be opened.", "error");
-    }).then(function () { if (currentId === id) messagesEl.classList.remove("loading"); }); // an older, slower load must not end a newer one
+      if (currentId === id && n === openSeq) addBubble("assistant", "This chat could not be opened.", "error");
+    }).then(function () { if (currentId === id && n === openSeq) messagesEl.classList.remove("loading"); }); // an older, slower load must not end a newer one
   }
   /* ---------- slash commands (like the terminal): type / to see them ---------- */
   /* ---------- export + saved prompts (templates) ---------- */
@@ -1732,7 +2958,9 @@
       var empty = messagesEl.childElementCount === 0 && !messagesEl.classList.contains("loading") && !(typeof termVisible === "function" && termVisible());
       if (empty === mainEl.classList.contains("is-empty")) return;
       var before = lastTop >= 0 ? lastTop : wrap.offsetTop;
+      var agFrom = !empty ? agentFlyRect() : null;   // where the agent's big picture was, so its small one can fly from there
       mainEl.classList.toggle("is-empty", empty);
+      agentStage(empty, agFrom);
       var after = wrap.offsetTop;
       lastTop = after;
       var d = before - after;
@@ -1795,12 +3023,19 @@
     clearTimeout(introT); introT = setTimeout(function () { messagesEl.classList.remove("intro"); }, 1000);
     focusInput();
   }
-  function newChat() {
-    histClose(true);
-    return api.new_session().then(function (id) {
+  function newChat(incog) {
+    histClose(true); agentsClose(true);
+    return (incog ? api.new_incognito() : api.new_session()).then(function (id) {
       if (!id) throw new Error("no id");
       if (view) view.detach();
+      if (currentId && currentId === incogId) navBack = navBack.filter(function (x) { return x !== incogId; });
+      if (incogId && incogId !== id) chatGone(incogId);
       currentId = id;
+      incogId = incog ? id : "";
+      incogPaint(); qPaint(); sideSwitch(id);
+      delete chatAgent[id];   // a brand-new chat belongs to no agent (until one is picked for it)
+      agentPaint();
+      if (window.trayPaintNull) window.trayPaintNull();
       messagesEl.textContent = "";
       messagesEl.classList.remove("loading");
       stick = true;
@@ -1812,10 +3047,15 @@
   /* ---------- pictures: attach, paste, drag and drop ---------- */
   var pics = [], docs = [], MAX_PIC = 8 * 1024 * 1024, MAX_DOC = 300 * 1024 * 1024;
   function focusInput() { input.focus(); }
+  function typingElsewhere() { // the cursor is in another field (side chat, search, code, terminal, a page): leave it there
+    var a = document.activeElement;
+    return !!a && a !== input && (/^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(a.tagName) || a.isContentEditable);
+  }
   function focusInputSoon() { setTimeout(focusInput, 0); setTimeout(focusInput, 150); }
   function picUrl(p) { return "data:" + p.media_type + ";base64," + p.data; }
   function renderThumbs() {
     var el = $("thumbs"); el.textContent = "";
+    $("composer").classList.toggle("has-att", !!(pics.length || docs.length));   // a picture or file alone can be sent too
     pics.forEach(function (p, i) {
       var d = document.createElement("div"); d.className = "th";
       var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Picture " + (i + 1);
@@ -1826,6 +3066,7 @@
       d.appendChild(im); d.appendChild(x); el.appendChild(d);
     });
     docs.forEach(function (f, i) {
+      if (f.paste != null) { el.appendChild(pasteCard(f.paste, function () { docs.splice(docs.indexOf(f), 1); renderThumbs(); focusInput(); })); return; }
       var kind = f.folder ? "folder" : f.link ? "link" : "file";
       var ext = kind === "file" ? (String(f.name).split(".").length > 1 ? String(f.name).split(".").pop().slice(0, 4).toUpperCase() : "FILE") : kind === "folder" ? "Folder" : "Link";
       var d = document.createElement("div"); d.className = "th doc " + kind;
@@ -1842,6 +3083,49 @@
       d.appendChild(ic); d.appendChild(t); d.appendChild(x); el.appendChild(d);
     });
   }
+  /* A long paste becomes one card ("Pasted 48 lines of text"): click it to read, × to remove. The model gets all of it. */
+  var PASTE_RE = /<pasted_text>\n([\s\S]*?)\n<\/pasted_text>\n*/g;
+  function pasteBlock(t) { return "<pasted_text>\n" + t.replace(/<(\/?)pasted_text>/g, "<$1pasted text>") + "\n</pasted_text>"; }
+  function pasteLabel(t) { var n = t.replace(/\n+$/, "").split("\n").length; return "Pasted " + (n > 1 ? n + " lines" : t.length + " characters") + " of text"; }
+  function pasteCard(text, remove) {
+    var w = document.createElement("div"); w.className = "th paste";
+    var card = document.createElement("div"); card.className = "th doc";
+    var open = document.createElement("button"); open.type = "button"; open.className = "paste-open"; open.setAttribute("aria-expanded", "false");
+    open.innerHTML = '<span class="doc-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 3.500h6V7H9zM9 5H6v15.500h12V5h-3M9 12h6M9 16h4"/></svg></span><span class="doc-t"><b></b><small></small></span>';
+    open.querySelector("b").textContent = pasteLabel(text);
+    open.querySelector("small").textContent = text.trim().split("\n")[0].slice(0, 80);
+    var pre = document.createElement("pre"); pre.className = "paste-text"; pre.hidden = true; pre.textContent = text;
+    open.addEventListener("click", function () { pre.hidden = !pre.hidden; open.setAttribute("aria-expanded", String(!pre.hidden)); });
+    card.appendChild(open);
+    if (remove) { var x = document.createElement("button"); x.type = "button"; x.className = "paste-x"; x.textContent = "\u00d7"; x.title = "Remove"; x.setAttribute("aria-label", "Remove pasted text"); x.addEventListener("click", remove); card.appendChild(x); }
+    w.appendChild(card); w.appendChild(pre);
+    return w;
+  }
+  function userPastes(b, text) { // in your message the pastes are cards above your own words
+    var list = [], rest = String(text).replace(PASTE_RE, function (m, t) { list.push(t); return ""; }).trim();
+    if (!list.length) return false;
+    b.textContent = rest; b._raw = rest; b._pastes = list;
+    userQuotes(b, rest); userFiles(b, rest); linkifyUser(b);
+    var box = document.createElement("div"); box.className = "u-pastes";
+    list.forEach(function (t) { box.appendChild(pasteCard(t)); });
+    b.insertBefore(box, b.firstChild);
+    return true;
+  }
+  /* every way text gets into the message box (Ctrl+V, right click, the Edit menu, dragging) comes through here: true = it became a card */
+  function pasteLong(el, text) {
+    var t = String(text || "").replace(/\r\n?/g, "\n");
+    if (el !== input || (t.length < 800 && t.replace(/\n+$/, "").split("\n").length < 8)) return false; // short: normal typing
+    docs.push({ name: pasteLabel(t), paste: t }); renderThumbs(); focusInput();
+    return true;
+  }
+  window.atlasPasteLong = pasteLong;
+  input.addEventListener("paste", function (e) { // Word and Excel put a picture of the text next to the text: a long text wins
+    if (e.clipboardData && pasteLong(input, e.clipboardData.getData("text/plain"))) { e.preventDefault(); e.stopPropagation(); }
+  });
+  input.addEventListener("drop", function (e) {
+    var d = e.dataTransfer; if (!d || (d.files && d.files.length)) return;
+    if (pasteLong(input, d.getData("text/plain"))) e.preventDefault();
+  });
   /* Any other file (text, code, PDF, zip...): remember where it is; the assistant reads it from that path. */
   function addDoc(f) {
     function keep(p) { docs.push({ name: f.name, path: p }); renderThumbs(); focusInput(); }
@@ -1966,42 +3250,191 @@
       api.undo_turn(sid, u.turn).then(function (r) {
         label.textContent = (r && r.ok) ? "Changes undone" : ((r && r.status) || "Could not undo.");
         row.classList.add("done"); toast((r && r.status) || "Could not undo.");
+        var shown = row.previousElementSibling;
+        if (r && r.ok && shown && shown.classList.contains("changes")) {
+          shown.classList.add("undone");
+          shown.querySelectorAll(".diff-info").forEach(function (x) { x.textContent += " · undone"; });
+        }
       }).catch(function () { b.disabled = false; label.textContent = "Undo changes"; toast("Could not undo."); });
     });
     row.appendChild(b); messagesEl.appendChild(row);
   }
-  /* ---------- a model working, shown like Hermes: tight rows while it works, folded into "Worked for 45s" after ---------- */
-  var OWN_VERB = { Write: ["Writing", "Wrote"], Edit: ["Editing", "Edited"], MultiEdit: ["Editing", "Edited"], Read: ["Reading", "Read"], read_file: ["Reading", "Read"],
-    Bash: ["Running command", "Ran command"], PowerShell: ["Running command", "Ran command"], run_powershell: ["Running command", "Ran command"],
-    WebSearch: ["Searching the web", "Searched the web"], WebFetch: ["Reading page", "Read page"], Grep: ["Searching files", "Searched files"], Glob: ["Searching files", "Searched files"],
+  /* ---------- a model working, shown like Hermes but tidier: steps between two things it SAYS fold into one line
+     ("Explored 3 files, ran 6 commands, edited index.html"); the open group shows its steps live ---------- */
+  var OWN_VERB = { Write: ["Writing", "Wrote"], Edit: ["Editing", "Edited"], MultiEdit: ["Editing", "Edited"], NotebookEdit: ["Editing", "Edited"], Read: ["Reading", "Read"], read_file: ["Reading", "Read"],
+    Bash: ["Running", "Ran"], PowerShell: ["Running", "Ran"], run_powershell: ["Running", "Ran"],
+    WebSearch: ["Searching the web", "Searched the web"], WebFetch: ["Reading", "Read"], Grep: ["Searching", "Searched"], Glob: ["Finding files", "Found files"], LS: ["Listing", "Listed"], list_files: ["Listing", "Listed"],
     Skill: ["Loading skill", "Loaded skill"], open_preview: ["Opening preview", "Opened preview"], Task: ["Delegating", "Delegated"], Agent: ["Delegating", "Delegated"] };
+  var CAT = {   // [present, past, singular noun, plural noun]
+    explore: ["Exploring", "Explored", "file", "files"], search: ["Searching", "Searched", "search", "searches"], web: ["Reading", "Read", "page", "pages"],
+    edit: ["Editing", "Edited", "file", "files"], run: ["Running", "Ran", "command", "commands"], preview: ["Opening", "Opened", "the preview", "the preview"],
+    shot: ["Looking at", "Looked at", "the Atlas window", "the Atlas window"], helper: ["Asking", "Asked", "the local helper", "the local helper"],
+    skill: ["Loading", "Loaded", "a skill", "skills"], look: ["Looking at", "Looked at", "picture", "pictures"], other: ["Using", "Used", "tool", "tools"] };
+  var CAT_ORDER = ["explore", "look", "search", "web", "edit", "run", "helper", "preview", "shot", "skill", "other"];
   function fmtDur(s) { return s < 60 ? s + "s" : Math.floor(s / 60) + "m " + (s % 60) + "s"; }
+  function baseName(p) { return String(p || "").replace(/^["']|["']$/g, "").split(/[\\\/]/).pop(); }
+  /* `cd C:/x && grep -n "h1" index.html | head -5` -> `grep -n "h1" index.html` (display only; the full command stays in the row) */
+  function shortCmd(raw) {
+    var s = String(raw || "").trim().replace(/^(?:\S*[\\\/])?(?:powershell|pwsh)(?:\.exe)?\s+(?:-(?!c(?:ommand)?\b)\w+(?:\s+(?:Bypass|Hidden))?\s+)*-c(?:ommand)?\s+(["'])([\s\S]+?)\1(?=[\s;&|]|$)/i, "$2"), segs = [], buf = "", qt = "";
+    var hd = /<<-?\s*['"]?(\w+)['"]?/.exec(s);   // a script written inline (heredoc): drop its body, keep what runs it
+    if (hd) {
+      var ls = s.split("\n"), keep = [], skip = false;
+      ls.forEach(function (l) { if (skip) { if (l.trim() === hd[1]) skip = false; return; } keep.push(l); if (/<<-?\s*['"]?\w+['"]?/.test(l)) skip = true; });
+      s = keep.join("\n");
+    }
+    if (/^(python|python3|py|node)(\.exe)?["']?\s+-c\s/i.test(s.replace(/^.*[\\\/]/, "")) && s.indexOf("\n") > 0) s = s.split("\n")[0] + " …";
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i);
+      if (qt) { buf += ch; if (ch === qt && s.charAt(i - 1) !== "\\") qt = ""; continue; }
+      if (ch === '"' || ch === "'") { qt = ch; buf += ch; continue; }
+      if (s.substr(i, 2) === "&&" || s.substr(i, 2) === "||") { segs.push(buf); buf = ""; i++; continue; }
+      if (ch === ";" || ch === "\n") { segs.push(buf); buf = ""; continue; }
+      buf += ch;
+    }
+    segs.push(buf);
+    var SILENT = /^(cd|pushd|popd|export|set|unset|source|\.|true|false|:|Set-Location|\$ErrorActionPreference\b.*|\$[A-Za-z_]\w*\s*=.*)$/i;
+    var real = segs.map(function (g) {
+      g = g.trim().replace(/^\$\s+/, "").replace(/\s*\|\s*(head|tail|wc|sort|uniq|Select-Object|Out-Null|out-string)\b.*$/i, "").replace(/\s+\d?>&?\d?\s*(\/dev\/null|\$null|nul)\b/gi, "").replace(/\s+2>&1/g, "").trim();
+      return g;
+    }).filter(function (g) {
+      if (!g) return false;
+      var head = g.split(/\s+/)[0];
+      if (SILENT.test(head) || SILENT.test(g) || /^[A-Za-z_]\w*=("[^"]*"|'[^']*'|\S*)$/.test(g)) return false;   // also a line that only sets a variable
+      if (/^echo\b/i.test(g) && /-{2,}|exit=|\$\?|PIPESTATUS/.test(g)) return false;
+      return true;
+    });
+    if (real.length > 1) { var runs = real.filter(function (g) { return !/^cat\s*>.*<</.test(g); }); if (runs.length) real = runs; }   // writing the script is setup; running it is the command
+    if (!real.length) real = [s];
+    var urls = [], first = real[0].replace(/[a-z]+:\/\/[^\s"']+/gi, function (u) { urls.push(u.replace(/^https?:\/\/(www\.)?/i, "").split(/[\/?#]/)[0]); return "\u0001" + (urls.length - 1) + "\u0001"; });
+    first = first.replace(/(["'])(?:[A-Za-z]:|\/[a-zA-Z](?=\/))[\\\/]+(?:[^"'\\\/\n]+[\\\/]+)+([^"'\\\/\n]+)\1/g, function (m, q, name) { return name; })   // "C:\some dir\file" -> file
+      .replace(/(?:[A-Za-z]:|\/[a-zA-Z](?=\/))[\\\/]+(?:[^\s"'\\\/]+[\\\/]+)+([^\s"'\\\/]+)/g, function (m, name) { return name; });   // C:/x/y/file or /c/x/file -> file   // long paths -> file names
+    first = first.replace(/\u0001(\d+)\u0001/g, function (m, i) { return urls[+i]; });   // web addresses: just the site
+    first = first.replace(/^(?:\S*[\\\/])?(python|python3|py|node|npm|npx|git|pip)(?:\.exe)?\b/i, "$1");
+    if (first.length > 90) first = first.slice(0, 88) + "…";
+    return first + (real.length > 1 ? "  +" + (real.length - 1) : "");
+  }
+  function stepInfo(own) {   // what a step is, in plain words: category, row label, row hint
+    var name = String(own[0] || ""), arg = String(own[1] || ""), full = String(own[2] || own[1] || ""), say = String(own[4] || "");
+    if (say) return { cat: "run", label: [say, say], hint: "", say: say };   // the model's own words for this command
+    if (/open_preview\.py/.test(full)) return { cat: "preview", label: ["Opening the preview", "Opened the preview"], hint: baseName((full.match(/open_preview\.py["']?\s+["']?([^"']+)/) || [])[1] || "") };
+    if (/aura_shot\.py/.test(full)) return { cat: "shot", label: ["Looking at the Atlas window", "Looked at the Atlas window"], hint: "" };
+    if (/do\.bat\b/i.test(full)) return { cat: "helper", label: ["Asking the local helper", "Asked the local helper"], hint: ((full.match(/do\.bat["']?\s+"([^"]+)"/i) || [])[1] || "").slice(0, 90) };
+    var verb = OWN_VERB[name], cat = "other", hint = arg;
+    if (/^(Bash|PowerShell|run_powershell)$/.test(name)) { cat = "run"; hint = shortCmd(full); }
+    else if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name)) cat = "edit";
+    else if (/^(Read|read_file)$/.test(name) && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(arg)) { cat = "look"; verb = ["Looking at", "Looked at"]; }
+    else if (/^(Read|read_file|Glob|Grep|LS|list_files)$/.test(name)) cat = "explore";
+    else if (name === "WebSearch") cat = "search";
+    else if (name === "WebFetch") { cat = "web"; hint = String(arg).replace(/^https?:\/\/(www\.)?/, "").split(/[\/?#]/)[0]; }
+    else if (name === "Skill") cat = "skill";
+    if (!verb) { var nice = name.replace(/^mcp__.*__/, "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"); nice = nice.charAt(0).toUpperCase() + nice.slice(1); verb = [nice, nice]; }
+    return { cat: cat, label: verb, hint: hint };
+  }
+  var STEP_ICON = { think: '<path d="M12 4v3M12 17v3M4 12h3M17 12h3M6.5 6.5l2 2M15.5 15.5l2 2M17.5 6.5l-2 2M8.5 15.5l-2 2"/>', run: '<path d="M5 7l5 5-5 5M13 17h6"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+    explore: '<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>', search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', web: '<circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16"/>',
+    look: '<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/>', other: '<circle cx="12" cy="12" r="3"/>' };
+  STEP_ICON.shot = STEP_ICON.preview = STEP_ICON.look;
+  function stepIcon(cat) { var e = document.createElement("span"); e.className = "hw-i"; e.setAttribute("aria-hidden", "true"); e.innerHTML = '<svg viewBox="0 0 24 24">' + (STEP_ICON[cat] || STEP_ICON.other) + "</svg>"; return e; }
   function workFold() {
     var root = document.createElement("div"); root.className = "hw live";
     var head = document.createElement("button"); head.type = "button"; head.className = "hw-head"; head.hidden = true;
     var body = document.createElement("div"); body.className = "hw-body";
     root.appendChild(head); root.appendChild(body);
-    head.addEventListener("click", function () { body.hidden = !body.hidden; root.classList.toggle("open", !body.hidden); });
-    var items = [], live = null, timer = 0;
+    var shut = null;
+    function shutNow() { if (shut) { shut.onfinish = null; shut.cancel(); shut = null; body.style.overflow = ""; body.hidden = true; } }
+    head.addEventListener("click", function () { shutNow(); body.hidden = !body.hidden; root.classList.toggle("open", !body.hidden); });
+    var items = [], live = null, timer = 0, grp = null;
     function span(cls, text) { var e = document.createElement("span"); e.className = cls; e.textContent = text || ""; return e; }
-    function row(cls, label, hint, text, code) {
+    function group() {   // the steps since the model last said something
+      if (grp) return grp;
+      var d = document.createElement("details"); d.className = "hw-grp now"; d.open = true;
+      var sm = document.createElement("summary"); sm.className = "hw-line hw-gsum"; sm.hidden = true;
+      sm.appendChild(span("hw-l", "")); sm.appendChild(span("hw-b", "")); sm.appendChild(span("hw-t", "")); d.appendChild(sm);
+      sm.addEventListener("click", function (ev) { if (d.classList.contains("now")) { ev.preventDefault(); d.classList.toggle("all"); } });
+      var gb = document.createElement("div"); gb.className = "hw-gbody"; d.appendChild(gb);
+      body.appendChild(d);
+      grp = { el: d, body: gb, its: [] };
+      return grp;
+    }
+    function sumBad(g) {   // a folded group says when something in it did not work
+      var n = g.its.filter(function (it) { return it.bad; }).length;
+      g.el.querySelector(".hw-gsum .hw-b").textContent = !n ? "" : g.its.filter(function (it) { return it.info; }).length === 1 ? "did not work" : n + " did not work";
+    }
+    function tidy() {   // while it works: only the last steps, finished thoughts step aside
+      if (!grp) return;
+      var rows = Array.prototype.filter.call(grp.body.children, function (r) {
+        var done = r.classList.contains("own-think") && !r.classList.contains("live") && !!r.nextElementSibling; r.classList.toggle("old", done); return !done;
+      }), more = Math.max(0, rows.length - 4);
+      rows.forEach(function (r, i) { r.classList.toggle("old", i < more); });
+      var sm = grp.el.querySelector(".hw-gsum"); sm.hidden = !more;
+      if (more) q(sm, "hw-l").textContent = more + (more === 1 ? " earlier step" : " earlier steps");
+    }
+    function gsum(g, liveNow) {   // "Explored 3 files, ran 6 commands"
+      var think = 0, thinks = 0, by = {}, last = null;
+      g.its.forEach(function (it) {
+        if (it.k === "think") { thinks++; think += it.secs || 0; return; }
+        if (!it.info) return;
+        (by[it.info.cat] = by[it.info.cat] || []).push(it); last = it.info.cat;
+      });
+      var parts = [];
+      if (thinks && !last) parts.push(think >= 2 ? "Thought for " + fmtDur(think) : "Thought");
+      var alone = Object.keys(by).length === 1;
+      CAT_ORDER.forEach(function (c) {
+        var list = by[c]; if (!list) return;
+        if (c === "run" && list.length === 1) { var one = list[0].info; parts.push(alone && one.say ? one.say : alone && one.hint ? "Ran " + one.hint : "Ran a command"); return; }
+        var w = CAT[c], pres = liveNow && c === last, verb = pres ? w[0] : w[1], n = list.length;
+        if (c === "edit" || c === "explore" || c === "look") {   // the same file twice counts once
+          var seen = {}; list = list.filter(function (it) { var k = baseName(it.info.hint) || Math.random(); if (seen[k]) return false; seen[k] = 1; return true; }); n = list.length;
+        }
+        if (c === "preview" || c === "shot" || c === "helper") { parts.push(verb + " " + w[2] + (n > 1 && c === "helper" ? " " + n + " times" : "")); return; }
+        if (n === 1 && c !== "other" && list[0].info.hint) { parts.push(verb + " " + (c === "search" ? "\u201c" + list[0].info.hint + "\u201d" : baseName(list[0].info.hint))); return; }
+        parts.push(verb + " " + n + " " + (n === 1 ? w[2] : w[3]));
+      });
+      return parts.map(function (p, i) { return i ? p.charAt(0).toLowerCase() + p.slice(1) : p; }).join(", ");
+    }
+    function paintGroup(liveNow) {
+      if (!grp) return;
+      tidy();
+    }
+    function closeGroup() {
+      if (!grp) return;
+      var g = grp; grp = null;
+      var tall = root.isConnected && root.classList.contains("live") && !calmMotion && !document.hidden && g.its.length > 1 && g.body.animate ? g.body.offsetHeight : 0;
+      function plain() { g.el.classList.remove("now", "all"); Array.prototype.forEach.call(g.body.children, function (r) { r.classList.remove("old"); }); }
+      if (!tall) plain();
+      g.el.querySelector(".hw-gsum").hidden = false;
+      var took = g.its.reduce(function (n, it) { return n + (it.secs || 0); }, 0), thought = !g.its.some(function (it) { return it.info; });
+      g.el.querySelector(".hw-gsum .hw-t").textContent = took >= 5 && !thought ? fmtDur(took) : "";
+      if (g.its.length <= 1) {   // a lone step needs no group around it
+        while (g.body.firstChild) g.el.parentNode.insertBefore(g.body.firstChild, g.el);
+        g.el.remove(); return;
+      }
+      if (tall) { // its steps fold up under the one line that stays
+        g.body.style.overflow = "hidden";
+        g.body.animate([{ height: tall + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 340, easing: "cubic-bezier(.4,0,.4,1)" }).onfinish = function () { g.body.style.overflow = ""; g.el.open = false; plain(); };
+      } else g.el.open = false;
+      g.el.querySelector(".hw-gsum .hw-l").textContent = gsum(g, false); sumBad(g); g.shut = true;
+    }
+    function row(cls, label, hint, text, code, cat) {
       var d = document.createElement(text ? "details" : "div"); d.className = "hw-row " + cls;
       var sm = document.createElement(text ? "summary" : "div"); sm.className = "hw-line";
-      sm.appendChild(span("hw-l", label)); sm.appendChild(span("hw-h", hint)); sm.appendChild(span("hw-t", ""));
+      sm.appendChild(stepIcon(cat || "think")); sm.appendChild(span("hw-l", label)); sm.appendChild(span("hw-h", hint)); sm.appendChild(span("hw-t", ""));
       d.appendChild(sm);
       if (text) { var b = document.createElement(code ? "pre" : "div"); b.className = code ? "hw-code" : "hw-text"; b.textContent = text; d.appendChild(b); }
-      body.appendChild(d); return d;
+      if (root.isConnected) d.classList.add("fresh");
+      group().body.appendChild(d); return d;
     }
     function q(el, c) { return el.querySelector("." + c); }
     function snippet(t) { return String(t || "").replace(/[*#`]/g, "").replace(/\s+/g, " ").trim().slice(0, 220); }
     function end() {
       if (!live) return;
-      var it = live.it, s = live.t0 ? Math.round((Date.now() - live.t0) / 1000) : 0; it.secs = s;
+      var it = live.it, s = live.t0 ? Math.round((Date.now() - live.t0) / 1000) : (it.secs || 0); it.secs = s;
       live.el.classList.remove("live");
-      if (it.k === "think") q(live.el, "hw-l").textContent = !live.t0 ? "Thought" : s < 2 ? "Thought briefly" : "Thought for " + fmtDur(s);
+      if (it.k === "think") q(live.el, "hw-l").textContent = !s ? "Thought" : s < 2 ? "Thought briefly" : "Thought for " + fmtDur(s);
       else { q(live.el, "hw-l").textContent = live.verb[1]; if (live.el.open) live.el.open = false; }
-      q(live.el, "hw-t").textContent = it.k !== "think" && s ? fmtDur(s) : "";
+      q(live.el, "hw-t").textContent = it.k !== "think" && s && live.t0 ? fmtDur(s) : "";
       clearInterval(timer); live = null;
+      paintGroup(false);
     }
     function begin(el, it, verb, old) {
       live = { el: el, it: it, verb: verb, t0: old ? 0 : Date.now() };
@@ -2010,44 +3443,69 @@
     }
     var api_ = {
       root: root, items: items, end: end,
-      think: function (e, old) {
+      think: function (e, old, secs) {
         if (!live || live.it.k !== "think" || e.first) {
           end();
-          var it = { k: "think", text: "" }; items.push(it);
+          var it = { k: "think", text: "", secs: secs || 0 }; items.push(it); group().its.push(it);
           begin(row("own-think", "Thinking", "", " ", false), it, null, old);
         }
         live.it.text = String(e.text || "");
         q(live.el, "hw-h").textContent = snippet(live.it.text);
         q(live.el, "hw-text").textContent = live.it.text;
+        paintGroup(!old);
       },
       draft: function (e) {
         if (!live || !live.it.draft) {
           end();
-          var d = row("own-step", "Writing", "", " ", true); d.open = true;
+          var d = row("own-step", "Writing", "", " ", true, "edit"); d.open = true;
           begin(d, { draft: true }, ["Writing", "Wrote"], false);
         }
         q(live.el, "hw-h").textContent = e.name || "";
         var pre = q(live.el, "hw-code"); pre.textContent = e.text || ""; pre.scrollTop = pre.scrollHeight;
       },
-      step: function (own, old) {
+      failed: function (id) {
+        for (var i = items.length - 1; i >= 0; i--) {
+          var it = items[i]; if (it.k !== "step" || (id && it.id !== id)) continue;
+          if (it.bad) return;
+          it.bad = 1; it.el.classList.add("bad");
+          it.el.querySelector(".hw-i").innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+          q(it.el, "hw-t").before(span("hw-b", "did not work"));
+          if (it.g.shut) sumBad(it.g);
+          return;
+        }
+      },
+      step: function (own, old, secs, id) {
         if (live && live.it.draft) { clearInterval(timer); live.el.remove(); live = null; }
         end();
-        var name = String(own[0]), verb = OWN_VERB[name], arg = String(own[1] || "");
-        if (/open_preview\.py/.test(arg)) { verb = ["Opening preview", "Opened preview"]; arg = ""; }
-        if (!verb) { var nice = name.replace(/^mcp__.*__/, "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"); nice = nice.charAt(0).toUpperCase() + nice.slice(1); verb = [nice, nice]; }
-        var it = { k: "step", own: own }; items.push(it);
-        var txt = String(own[2] || ""), d = row("own-step", verb[0], arg, txt, true);
-        if (txt && !old && /^(Write|Edit|MultiEdit)$/.test(name)) d.open = true;
-        begin(d, it, verb, old);
+        var info = stepInfo(own);
+        var it = { k: "step", own: own, info: info, secs: secs || 0, id: id || "" }; items.push(it); it.g = group(); it.g.its.push(it);
+        var txt = String(own[2] || ""), d = row("own-step" + (info.say ? " said" : ""), info.label[0], info.hint, txt, true, info.cat);
+        it.el = d;
+        if (txt && !old && /^(Write|Edit|MultiEdit)$/.test(String(own[0]))) d.open = true;
+        begin(d, it, info.label, old);
+        paintGroup(!old);
       },
       text: function (t) {
-        end(); items.push({ k: "text", text: t });
+        end(); closeGroup(); items.push({ k: "text", text: t });
         var d = document.createElement("div"); d.className = "hw-say"; renderRich(d, t); body.appendChild(d);
       },
+      say: function () { // what it says now, written right where it stays
+        end(); closeGroup();
+        var it = { k: "text", text: "" }, w = document.createElement("div"), b = document.createElement("div");
+        w.className = "msg assistant hw-say"; b.className = "bubble"; w.appendChild(b); body.appendChild(w);
+        items.push(it); b._item = it; return b;
+      },
       settle: function (secs) {
+        body.querySelectorAll(".hw-say.msg").forEach(function (w) { w.className = "hw-say"; if (w.firstChild) w.firstChild.className = ""; });   // folded away: no longer a message of its own
         if (live && live.it.draft) { clearInterval(timer); live.el.remove(); live = null; }
-        end();
-        root.classList.remove("live"); body.hidden = true; head.hidden = false;
+        end(); closeGroup();
+        var h = root.isConnected && !calmMotion && !document.hidden && body.animate ? body.offsetHeight : 0;
+        root.classList.remove("live"); head.hidden = false;
+        if (h) { // folds shut while you can still see it, so no hole opens
+          body.style.overflow = "hidden";
+          shut = body.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: Math.min(460, 240 + h / 4), easing: "cubic-bezier(.4,0,.2,1)" });
+          shut.onfinish = shutNow;
+        } else body.hidden = true;
         head.textContent = secs ? "Worked for " + fmtDur(secs) : "Worked";
       }
     };
@@ -2073,15 +3531,21 @@
   }
   var workStore = {};
   try { workStore = JSON.parse(localStorage.getItem("auraWork") || "{}") || {}; } catch (e) { workStore = {}; }
+  function workKeep() { // to disk, without anything of an incognito chat
+    var out = workStore;
+    if (incogId && workStore[incogId]) { out = {}; Object.keys(workStore).forEach(function (k) { if (k !== incogId) out[k] = workStore[k]; }); }
+    try { localStorage.setItem("auraWork", JSON.stringify(out)); } catch (e) { /* ignore */ }
+    if (api && api.ui_set) api.ui_set("work", out).catch(noop);
+  }
   function workSave(sid, turn, secs, items) {
+    if (goneChats[sid]) return;
     var c = workStore[sid] || {}; delete workStore[sid]; workStore[sid] = c;
     c[turn] = { secs: secs, items: items.map(function (it) {
-      return it.own ? { own: [it.own[0], it.own[1], String(it.own[2] || "").slice(0, 1500), it.own[3] || ""], secs: it.secs } : { k: it.k, text: String(it.text || "").slice(0, 2500), secs: it.secs };
+      return it.own ? { own: [it.own[0], it.own[1], String(it.own[2] || "").slice(0, 1500), it.own[3] || "", it.own[4] || ""], secs: it.secs, bad: it.bad } : { k: it.k, text: String(it.text || "").slice(0, 2500), secs: it.secs };
     }) };
     var ks = Object.keys(workStore);
     while (ks.length > 1 && (ks.length > 80 || JSON.stringify(workStore).length > 2500000)) delete workStore[ks.shift()];
-    try { localStorage.setItem("auraWork", JSON.stringify(workStore)); } catch (e) { /* ignore */ }
-    if (api && api.ui_set) api.ui_set("work", workStore).catch(noop);
+    workKeep();
   }
   function workRestore(sid) { // coming back to a chat: the folded work and the file cards are still there
     var c = workStore[sid]; if (!c) return;
@@ -2090,13 +3554,9 @@
       var u = users[+k]; if (!u) return;
       var w = workFold();
       (c[k].items || []).forEach(function (it) {
-        if (it.own) w.step(it.own, true); else if (it.k === "think") w.think({ first: true, text: it.text }, true); else w.text(it.text);
+        if (it.own) { w.step(it.own, true, it.secs); if (it.bad) w.failed(); } else if (it.k === "think") w.think({ first: true, text: it.text }, true, it.secs); else w.text(it.text);
       });
       w.settle(c[k].secs);
-      [].forEach.call(w.root.querySelectorAll(".own-think .hw-l"), function (l, i) {
-        var t = (c[k].items || []).filter(function (x) { return x.k === "think"; })[i];
-        if (t && t.secs) l.textContent = t.secs < 2 ? "Thought briefly" : "Thought for " + fmtDur(t.secs);
-      });
       u.after(w.root);
       var n = w.root.nextElementSibling;
       while (n && !(n.classList.contains("msg"))) n = n.nextElementSibling;
@@ -2115,6 +3575,8 @@
   function attachRun(sid, run) {
     if (view) view.detach();
     var kind = run.kind === "aura" ? "aura" : "job", finished = false, timer = 0, delay = 80;
+    var runMode = run.mode || mode, askedIn = messagesEl.querySelectorAll(".msg.user .bubble");
+    if (askedIn.length && runMode !== "polish") whoLine(askedIn[askedIn.length - 1], runMode);
     var cur = null, pending = null, raf = 0, stopAsked = 0, elapsed = Math.max(0, +run.elapsed || 0);
     var own = ownMode(), runT0 = Date.now() - elapsed * 1000;
     var st = kind === "job" && !own ? startProgress(run.phase || "think", elapsed * 1000) : startStatus(run.phase || "think", elapsed * 1000);
@@ -2125,7 +3587,10 @@
       if (pending) smoothRender(pending.el, pending.text);
       pending = null;
     }
-    function turnAnchor() { var u = messagesEl.querySelectorAll(".msg.user"); return u.length ? u[u.length - 1] : null; }
+    function turnAnchor() { // your last message, or the model line right under it
+      var u = messagesEl.querySelectorAll(".msg.user"); if (!u.length) return null;
+      var a = u[u.length - 1], n = a.nextElementSibling; return n && n.classList.contains("who-line") ? n : a;
+    }
     function keepStatusLast() { // the activity block sits at the TOP of the turn: right under your message, above the answer
       if (own) { if (!finished && messagesEl.lastElementChild !== st.el) messagesEl.appendChild(st.el); scrollDown(); return; } // a model as itself: the line stays where it is working
       var a = turnAnchor();
@@ -2143,13 +3608,38 @@
       dt.add(it);
     }
     function dtResult(out) { if (dt && out) dt.result(out); }
-    function newBubble() { cur = addBubble("assistant", ""); keepStatusLast(); }
+    var base = "";   // text already in this bubble from earlier blocks
+    function newBubble() {   // a new text block right after the last one (nothing shown in between): same bubble, one paragraph gap
+      var had = cur ? (pending && pending.el === cur ? pending.text : cur._target || cur._raw || "") : "";
+      if (cur && had.trim()) { base = had.replace(/\s+$/, "") + "\n\n"; return; }
+      base = ""; cur = addBubble("assistant", ""); keepStatusLast();
+    }
     var hw = null; // the work of a model shown as itself (thinking, steps, what it said in between)
-    function work() {
-      if (!hw) {
-        hw = workFold();
-        var a = turnAnchor(); if (a) a.after(hw.root); else messagesEl.appendChild(hw.root);
+    var saying = null; // the text it is writing now, inside that work
+    function openWork() {
+      if (!hw) { hw = workFold(); var a = turnAnchor(); if (a) a.after(hw.root); else messagesEl.appendChild(hw.root); }
+      return hw;
+    }
+    function sayLive(text) {
+      if (!saying) {
+        if (!text.trim()) return;
+        calmly(function () { saying = openWork().say(); keepStatusLast(); });
       }
+      if (pending && pending.el !== saying) flush();
+      saying._item.text = text; pending = { el: saying, text: text };
+      if (!raf) raf = requestAnimationFrame(flush);
+    }
+    function takeAnswer() { // the last thing it said is the answer: out of the work, a message of its own
+      var b0 = saying, it = b0._item, y = b0.getBoundingClientRect().top; saying = null;
+      hw.items.splice(hw.items.indexOf(it), 1); b0.parentNode.remove();
+      if (!hw.items.length) { hw.root.remove(); hw = null; }
+      var b = addBubble("assistant", ""), n = Math.min(b0._shown || 0, it.text.length);
+      renderRich(b, it.text.slice(0, n)); b._shown = n; smoothRender(b, it.text);
+      b._from = y; return b;
+    }
+    function work() {
+      openWork(); st.el.classList.add("quiet");   // the steps say what it does: the line below only needs the time
+      saying = null; base = "";
       // anything it already said was not the final answer: it goes into the work
       var n = hw.root.nextElementSibling;
       while (n) {
@@ -2167,7 +3657,7 @@
       return hw;
     }
     function think(e, old) { work().think(e, old); keepStatusLast(); }
-    function ownStep(it) { work().step(it.own, !!it.old); }
+    function ownStep(it) { var w = work(); w.step(it.own, !!it.old, 0, it.id); if (it.bad) w.failed(it.id); }
     function endThink() { if (hw) hw.end(); }
     function settleWork(ok) {
       if (!hw) return;
@@ -2199,7 +3689,17 @@
     }
     function finish(e) {
       if (finished) return;
+      glide.until = Date.now() + 900;
+      calmly(function () {
+        var y0 = cur && cur.isConnected ? cur.getBoundingClientRect().top : null;
+        finishNow(e);
+        if (!stick && y0 !== null && y0 - messagesEl.getBoundingClientRect().top < 40 && cur && cur.isConnected) messagesEl.scrollTop += cur.getBoundingClientRect().top - y0;   // the line above it went away: what you read stays put
+      });
+      if (cur && cur._from != null) { flipFrom(cur.closest(".msg"), cur._from - cur.getBoundingClientRect().top); cur._from = null; }
+    }
+    function finishNow(e) {
       if (raf) { cancelAnimationFrame(raf); flush(); } // draw the last text first
+      if (saying) cur = takeAnswer();
       if (cur && !String(cur._target || cur.textContent).trim() && cur.parentNode) cur.parentNode.remove(); // never leave an empty bubble (text that is still gliding in counts)
       if (kind === "aura") settleWork(e.t === "done" && !e.error && !e.note);
       // a job that streamed its answer (OpenRouter models) already shows it: put the final text into THAT bubble, do not add a second one
@@ -2208,6 +3708,7 @@
       if (kind === "job" && st.settle) st.settle(); // the progress block stays as one quiet summary line above the answer
       var keepDt = (kind === "aura" && dt && dt.count()) ? dt.detach() : null; // Atlas mode: the log stays under the answer
       close(false);
+      if (runMode !== "polish" && sid === currentId) whoSave(sid, messagesEl.querySelectorAll(".msg.user").length - 1, runMode);
       if (e.t === "closed") addBubble("assistant", "Atlas stopped unexpectedly. Please send your message again.", "error");
       else if (e.note) addBubble("assistant", e.text || "Stopped.", "note");
       else if (e.error) addBubble("assistant", e.text || "Something went wrong. Please try again.", "error");
@@ -2215,25 +3716,30 @@
       if (kind === "job") settleWork(!e.error && !e.note);
       if (keepDt) { var ua = turnAnchor(); if (ua) ua.after(keepDt); else messagesEl.insertBefore(keepDt, messagesEl.firstChild); }
       if (kind === "aura") bgWatchAdd(sid); // a background job may still run: watch for Atlas's reaction
-      if (e.undo && !e.error && e.t === "done") addUndo(sid, e.undo);
+      if (e.undo && !e.error && e.t === "done") {
+        if (sid === currentId && e.undo.files && e.undo.files.length) messagesEl.appendChild(changesBlock(e.undo.files));
+        addUndo(sid, e.undo);
+      }
       if (settings.speak && e.t === "done" && !e.error && !e.note && sid === currentId) {
         var said = messagesEl.querySelectorAll(".msg.assistant .bubble:not(.error):not(.note)");
         if (said.length) speakText(rawOf(said[said.length - 1]), null);
       }
       if (cur && cur.parentNode) followAnswer(cur); else scrollDown(); // only moves while a short answer is being followed
       refreshSessions();
-      if (!document.querySelector(".modal-back") && !termVisible()) focusInput();
+      if (!document.querySelector(".modal-back") && !termVisible() && !typingElsewhere()) focusInput();
     }
     function handle(e) {
-      if (e.t === "new_bubble") newBubble();
-      else if (e.t === "think") { st.phase("think"); if (st.go) st.go(); think(e, false); }
+      if (e.t === "new_bubble") { if (own) base = saying && saying._item.text.trim() ? saying._item.text.replace(/\s+$/, "") + "\n\n" : ""; else newBubble(); }
+      else if (e.t === "think") { st.phase("think"); if (st.go) st.go(); if (e.first) calmly(function () { think(e, false); }); else think(e, false); }
       else if (e.t === "draft") { work().draft(e); keepStatusLast(); }
       else if (e.t === "text") {
         endThink(); st.phase("write");
+        if (own) { sayLive(base + (e.text || "")); return false; }
         if (!cur) newBubble();
-        pending = { el: cur, text: e.text || "" };
+        pending = { el: cur, text: base + (e.text || "") };
         if (!raf) raf = requestAnimationFrame(flush);
-      } else if (e.t === "tool" || e.t === "step") { st.phase(e.kind || "work"); chip(e); keepStatusLast(); }
+      } else if (e.t === "tool" || e.t === "step") { st.phase(e.kind || "work"); calmly(function () { chip(e); keepStatusLast(); }); }
+      else if (e.t === "failed") { if (hw) hw.failed(e.id); }
       else if (e.t === "result") dtResult(e.out);
       else if (e.t === "phase") { if (!stopAsked) { if (e.kind === "using") endThink(); st.phase(e.kind || "think"); } }
       else if (e.t === "done" || e.t === "closed") { finish(e); return true; }
@@ -2253,7 +3759,7 @@
         timer = setTimeout(poll, delay);
       }).catch(function () { if (!finished) timer = setTimeout(poll, 600); });
     }
-    (run.items || []).forEach(function (it) { if (it.k === "think") think({ first: true, text: it.text }, true); else if (it.k === "text") cur = addBubble("assistant", it.text || ""); else { if (it.own) it.old = true; chip(it); if (it.out) dtResult(it.out); } });   // coming back: what already happened is shown as done
+    (run.items || []).forEach(function (it) { if (it.k === "think") think({ first: true, text: it.text }, true); else if (it.k === "text" && own) { if (it.text) { saying = openWork().say(); saying._item.text = it.text; renderRich(saying, it.text); saying._shown = it.text.length; } } else if (it.k === "text") cur = addBubble("assistant", it.text || ""); else { if (it.own) it.old = true; chip(it); if (it.out) dtResult(it.out); } });   // coming back: what already happened is shown as done
     keepStatusLast();
     v.start = function () { if (!finished && !v.live) { v.live = true; poll(); } return v; };
     v.stopped = function () { return !!stopAsked; };
@@ -2280,7 +3786,7 @@
   }
 
   /* ---------- queued messages: held only while the chat is answering (background jobs do not hold them) ---------- */
-  var queue = [], qTimer = 0, qBar = null, sendChecking = {}, qHold = {}, bgWatch = {}, bgTurns = {};
+  var queue = [], qTimer = 0, qBar = null, sendChecking = {}, qHold = {}, bgWatch = {}, bgTurns = {}, goneChats = {};
   function chatState(sid) {
     if (!api || !api.chat_state) return Promise.resolve(null);
     return api.chat_state(sid).catch(function () { return null; });
@@ -2291,7 +3797,7 @@
   function qPaint() {
     if (!qBar) {
       qBar = document.createElement("div"); qBar.id = "queueBar"; qBar.setAttribute("aria-live", "polite");
-      $("composerWrap").insertBefore(qBar, $("composer"));
+      $("tray").querySelector(".tr-in").appendChild(qBar);   // waiting messages live in the status tray, with everything else this chat is doing
     }
     qBar.textContent = "";
     queue.forEach(function (q) {
@@ -2300,27 +3806,172 @@
       row.innerHTML = '<span class="q-dot" aria-hidden="true"></span><span class="q-body"><span class="q-msg"></span>' +
         '<span class="q-txt"></span></span><button type="button" class="q-now" title="Send it now without waiting (Enter)">Send now</button>' +
         '<button type="button" class="q-x" title="Cancel (puts it back in the box)" aria-label="Cancel this queued message">&times;</button>';
-      row.querySelector(".q-msg").textContent = q.shown || "(pictures)";
+      row.querySelector(".q-msg").textContent = (q.shown || "").replace(PASTE_RE, function (m, t) { return "[" + pasteLabel(t) + "] "; }).trim() || "(pictures)";
       row.querySelector(".q-txt").textContent = q.label + " · then " + modeLabel(q.mode);
       row.querySelector(".q-x").addEventListener("click", function () { qCancel(q); });
       row.querySelector(".q-now").addEventListener("click", function () { qNow(q); });
       qBar.appendChild(row);
     });
     qBar.hidden = !qBar.firstChild;
+    trayShow();
   }
+  /* ---------- the status tray: compact, calm, and only redrawn when something really changed ---------- */
+  var trayData = null, trayOpen = {}, traySiteHidden = {}, trayKey = "";
+  var TRAY_IC = {
+    agent: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.5 3.6-5.5 7-5.5s6.2 2 7 5.5"/></svg>',
+    run: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 10l3 2.5L7 15M12.5 15H17"/></svg>',
+    page: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>',
+    chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
+    x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>'
+  };
+  function trayShow() {
+    var t = $("tray"); if (!t) return;
+    var on = !!($("trayRows").firstChild || (qBar && !qBar.hidden));
+    t.classList.toggle("on", on); t.setAttribute("aria-hidden", on ? "false" : "true");
+    t.hidden = false;
+    $("composerWrap").classList.toggle("has-tray", on);   // the tray and the message box become one card
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function ring(done, total) {   // a small progress ring: how much of the plan is done
+    var r = 6, c = 2 * Math.PI * r, f = total ? done / total : 0;
+    return '<svg class="tr-ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="' + r + '" class="tr-ring-bg"/>' +
+      '<circle cx="8" cy="8" r="' + r + '" class="tr-ring-fg" stroke-dasharray="' + (c * f).toFixed(2) + ' ' + c.toFixed(2) + '" transform="rotate(-90 8 8)"/></svg>';
+  }
+  function rowHead(key, lead, label, meta, opts) {   // one tidy line: [chevron or icon] label ... meta [button]
+    opts = opts || {};
+    var r = el("div", "tr-row" + (opts.cls ? " " + opts.cls : "")); r.dataset.key = key;
+    var lb = el("span", "tr-lead"); lb.innerHTML = lead; r.appendChild(lb);
+    var l = el("span", "tr-l", label); if (opts.title) l.title = opts.title; r.appendChild(l);
+    var m = el("span", "tr-m", meta || ""); r.appendChild(m);
+    if (opts.toggle) {
+      r.classList.add("tg"); r.setAttribute("role", "button"); r.tabIndex = 0; r.setAttribute("aria-expanded", trayOpen[key] ? "true" : "false");
+      var go = function () { trayOpen[key] = !trayOpen[key]; trayKey = ""; trayPaint(trayData); };
+      r.addEventListener("click", go);
+      r.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    }
+    return r;
+  }
+  function trayBtn(r, label, fn, icon) {
+    var b = el("button", "tr-btn" + (icon ? " ic" : "")); b.type = "button";
+    if (icon) { b.innerHTML = TRAY_IC[icon]; b.setAttribute("aria-label", label); b.title = label; } else b.textContent = label;
+    b.addEventListener("click", function (e) { e.stopPropagation(); fn(b); }); r.appendChild(b); return b;
+  }
+  function trayView(s) {   // what to show, without the ticking seconds (so the tray is only rebuilt when this changes)
+    if (!s) return null;
+    var todos = s.todos || [], left = todos.filter(function (t) { return t.status !== "completed"; });
+    return {
+      todos: (todos.length && (s.busy || left.length)) ? todos.map(function (t) { return [t.text, t.doing, t.status]; }) : [],
+      agents: (s.agents || []).map(function (a) { return [a.id, a.label, a.done]; }),
+      bg: (s.bg || []).map(function (j) { return [j.id, j.label, j.cmd]; }),
+      site: s.site && traySiteHidden[currentId] !== s.site.path ? [s.site.path, s.site.name, s.site.folder] : null
+    };
+  }
+  function trayTick(s) {   // only the timers change: update their text, touch nothing else
+    var box = $("trayRows"); if (!box || !s) return;
+    (s.bg || []).forEach(function (j) { var m = box.querySelector('[data-key="bg:' + j.id + '"] .tr-m'); if (m) m.textContent = fmtDur(j.secs || 0); });
+    (s.agents || []).forEach(function (a) { var m = box.querySelector('[data-key="ag:' + a.id + '"] .tr-m'); if (m && !a.done) m.textContent = fmtDur(a.secs || 0); });
+  }
+  function trayPaint(s) {
+    var box = $("trayRows"); if (!box) return;
+    trayData = s;
+    var v = trayView(s), key = JSON.stringify([currentId, v, trayOpen]);
+    if (key === trayKey) { trayTick(s); return; }   // nothing new: no flicker
+    trayKey = key; box.textContent = "";
+    if (!v) { trayShow(); return; }
+    var sid = currentId;
+    if (v.todos.length) {   // the plan: current step, a progress ring, click for every step
+      var todos = s.todos, done = todos.filter(function (t) { return t.status === "completed"; }).length;
+      var cur = todos.filter(function (t) { return t.status === "in_progress"; })[0] || todos.filter(function (t) { return t.status !== "completed"; })[0];
+      var open = !!trayOpen["plan:" + sid];
+      var head = rowHead("plan:" + sid, ring(done, todos.length), cur ? (cur.status === "in_progress" ? (cur.doing || cur.text) : cur.text) : "All done",
+        done + "/" + todos.length, { toggle: true, cls: "plan" + (open ? " open" : "") });
+      var ch = el("span", "tr-chev"); ch.innerHTML = TRAY_IC.chev; head.appendChild(ch);
+      box.appendChild(head);
+      if (open) {
+        var ul = el("ul", "tr-list");
+        todos.forEach(function (t) {
+          var li = el("li", "tr-it " + (t.status === "completed" ? "done" : t.status === "in_progress" ? "doing" : "todo"));
+          li.appendChild(el("span", "tr-mk")); li.appendChild(el("span", null, t.status === "in_progress" ? (t.doing || t.text) : t.text));
+          ul.appendChild(li);
+        });
+        box.appendChild(ul);
+      }
+    }
+    function group(kind, list, one, many, rowOf) {   // one line for a kind; open it to see each
+      if (!list.length) return;
+      if (list.length === 1) { box.appendChild(rowOf(list[0])); return; }
+      var gk = kind + ":" + sid, open = !!trayOpen[gk];
+      var h = rowHead(gk, TRAY_IC[kind === "bg" ? "run" : "agent"], list.length + " " + many, "", { toggle: true, cls: "grp" + (open ? " open" : "") });
+      var ch = el("span", "tr-chev"); ch.innerHTML = TRAY_IC.chev; h.appendChild(ch); box.appendChild(h);
+      if (open) { var sub = el("div", "tr-sub"); list.forEach(function (x) { sub.appendChild(rowOf(x)); }); box.appendChild(sub); }
+    }
+    group("ag", s.agents || [], "helper", "helpers working", function (a) {
+      var r = rowHead("ag:" + a.id, TRAY_IC.agent, a.label, a.done ? "Done" : fmtDur(a.secs || 0), { cls: a.done ? "done" : "busy", title: a.label });
+      return r;
+    });
+    group("bg", s.bg || [], "job", "running", function (j) {
+      var r = rowHead("bg:" + j.id, TRAY_IC.run, j.label, fmtDur(j.secs || 0), { cls: "busy", title: j.cmd || j.label });
+      trayBtn(r, "Stop", function (b) {
+        b.disabled = true; b.textContent = "Stopping…";
+        api.bg_stop(sid, j.id).then(function (res) { toast((res && res.status) || "Could not stop that job."); trayKey = ""; trayPoll(); })
+          .catch(function () { b.disabled = false; b.textContent = "Stop"; });
+      });
+      return r;
+    });
+    if (v.site) {   // the page this chat made
+      var r2 = rowHead("site:" + sid, TRAY_IC.page, s.site.title || s.site.folder, s.site.name, { cls: "page", title: s.site.path });
+      trayBtn(r2, "Open", function () {
+        api.open_site(s.site.path).then(function (o) { if (o && o.found) { setPaneOpen(true); ensureBrowserTab(); showSite(o, true); } else toast("That page is not there any more."); }).catch(noop);
+      });
+      trayBtn(r2, "Hide", function () { traySiteHidden[sid] = s.site.path; trayKey = ""; trayPaint(trayData); }, "x");
+      box.appendChild(r2);
+    }
+    trayShow();
+  }
+  var trayAsk = 0;
+  function trayPoll() {
+    if (!api || !api.chat_status || !currentId) return;
+    var sid = currentId, n = ++trayAsk;
+    api.chat_status(sid).then(function (s) { if (n === trayAsk && sid === currentId) trayPaint(s); }).catch(noop);
+  }
+  setInterval(function () { if (!document.hidden) trayPoll(); }, 2000);
+  window.trayPaintNull = function () { trayKey = ""; trayPaint(null); };
   function qAdd(q, s) {
     q.label = qLabel(q.sid, s);
     queue.push(q); qPaint(); qSchedule(1200);
   }
+  /* a button sends its own message: what you were typing (and pictures, files, quotes) stays in the box */
+  function sendAs(text, shots) {
+    var keep = input.value, kp = pics, kd = docs, kq = quotes, ke = editing;
+    pics = shots || []; docs = []; quotes = []; editing = false;
+    input.value = text; autoGrow(); send();
+    var sent = !input.value.trim();
+    input.value = sent ? keep : [text, keep].filter(function (x) { return x.trim(); }).join("\n\n");
+    pics = (sent ? [] : pics).concat(kp); docs = kd; quotes = kq; editing = ke && sent;
+    renderThumbs(); renderQuotes(); input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  function addToDraft(text) { // a button prepares a message: after what you already typed, not over it
+    var keep = input.value.replace(/\s+$/, "");
+    input.value = keep ? keep + "\n\n" + text : text;
+    input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  }
   function qRemove(q) { var i = queue.indexOf(q); if (i >= 0) queue.splice(i, 1); qPaint(); }
   function qCancel(q) {
     qRemove(q);
-    if (q.sid === currentId && !input.value.trim()) {
-      input.value = q.raw; pics = q.pics.concat(pics); docs = q.docs.concat(docs); renderThumbs();
+    if (q.sid === currentId) {   // back into the box, in front of what is already there
+      input.value = [q.raw, input.value].filter(function (x) { return String(x || "").trim(); }).join("\n\n"); pics = q.pics.concat(pics); docs = q.docs.concat(docs); renderThumbs();
       quotes = (q.quotes || []).concat(quotes); renderQuotes(); autoGrow(); focusInput();
     }
   }
-  function qCancelAll(sid) { queue.slice().forEach(function (q) { if (q.sid === sid) qCancel(q); }); }
+  function qCancelAll(sid) { queue.slice().reverse().forEach(function (q) { if (q.sid === sid) qCancel(q); }); }
+  function chatGone(sid) { // deleted, or an incognito chat you left: nothing may be sent to it or kept of it any more
+    if (!sid) return;
+    goneChats[sid] = true;
+    for (var i = queue.length - 1; i >= 0; i--) if (queue[i].sid === sid) queue.splice(i, 1);
+    delete bgWatch[sid]; delete bgTurns[sid]; delete qHold[sid];
+    if (workStore[sid]) { delete workStore[sid]; workKeep(); }
+    qPaint();
+  }
   function qNow(q) { // send it right away: the answer in progress is interrupted (background jobs keep running)
     if (queue.indexOf(q) < 0) return;
     q.now = true; qRemove(q); qGo(q);
@@ -2329,9 +3980,10 @@
     qHold[q.sid] = Date.now() + 3000; // the next queued message of this chat waits until this one has really started
     if (q.sid === currentId) {
       var ub = addBubble("user", q.shown);
+      var ubFirst = ub.firstChild;   // pictures in the order you added them
       q.images.forEach(function (p) {
         var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Sent picture";
-        ub.insertBefore(im, ub.firstChild);
+        ub.insertBefore(im, ubFirst);
       });
       startWork(q.sid, q.mode, q.text, q.images, q.now);
     } else { // the chat is not on screen: start it quietly (the dot in the chat list shows it works)
@@ -2360,11 +4012,15 @@
       var repaint = false;
       all.forEach(function (pair) {
         var sid = pair[0], s = pair[1];
-        if (!s) return;
+        if (!s || goneChats[sid]) return;
         /* Atlas answered a finished background job by itself: show that answer in the open chat */
         if (sid in bgTurns && s.turns !== bgTurns[sid] && !s.auto) {
+          if (sid === currentId && !running[sid]) {
+            if (agv) return;   // the Agents page is open (maybe with unsaved text): show it once that is closed
+            bgTurns[sid] = s.turns;
+            openSession(sid); return;   // a waiting message goes out at the next look, below that answer
+          }
           bgTurns[sid] = s.turns;
-          if (sid === currentId && !running[sid]) openSession(sid);
         }
         if (bgWatch[sid] && !(s.bg > 0) && !s.auto) { delete bgWatch[sid]; delete bgTurns[sid]; }
         var first = null;
@@ -2674,9 +4330,10 @@
     if (!text && !pics.length && !docs.length) return;
     if (!api || !currentId) { toast("One moment, the chat is still loading."); return; }
     var raw = input.value, rawPics = pics.slice(), rawDocs = docs.slice();
-    var images = pics.slice(), files = docs.slice(), shown = text;
+    var images = pics.slice(), files = docs.filter(function (f) { return f.paste == null; }), shown = text;
+    var blocks = docs.filter(function (f) { return f.paste != null; }).map(function (f) { return pasteBlock(f.paste); }).join("\n");
     if (editing) { editing = false; if (text) { text = "(edited) " + text; shown = text; } }
-    if (images.length && mode === "polish") { toast("Pictures work in Atlas, Quick and Local modes."); return; }
+    if (images.length && mode === "polish") { toast("Polish can't look at pictures. Choose another model for this."); return; }
     pics = []; docs = []; renderThumbs();
     var rawQuotes = quotes.slice(); quotes = []; renderQuotes();
     input.value = "";
@@ -2687,6 +4344,7 @@
       if (fl.length) text = (text + "\n\n[Attached files. Read them from these paths:\n" + fl.map(function (f) { return f.path + (f.folder ? " (a folder: look through it)" : ""); }).join("\n") + "]").trim();
       if (lk.length) text = (text + "\n\n[Links to open and read:\n" + lk.map(function (f) { return f.path; }).join("\n") + "]").trim();
     }
+    if (blocks) { text = (blocks + "\n\n" + text).trim(); shown = (blocks + "\n\n" + shown).trim(); }
     if (rawQuotes.length) { // quoted parts go first, as "> ..." lines (shown as quote blocks)
       var qtxt = rawQuotes.map(function (t) { return "> " + t; }).join("\n");
       text = (qtxt + "\n\n" + text).trim(); shown = (qtxt + "\n\n" + shown).trim();
@@ -2697,6 +4355,7 @@
     sendChecking[sid] = true;
     chatState(sid).then(function (s) { // Atlas may be answering a finished background job
       delete sendChecking[sid];
+      if (goneChats[sid]) return;
       if (stateBusy(sid, s)) qAdd(q, s); else qGo(q);
     });
   }
@@ -2706,7 +4365,7 @@
     if (!window.atlasCloud) keepMode(sid, m);
     pushThink();
     var v = attachRun(sid, { kind: isChatMode(m) ? "aura" : "job", elapsed: 0, items: [],
-                             phase: m === "polish" ? "polish" : (images.length ? "look" : "think") });
+                             mode: m, phase: m === "polish" ? "polish" : (images.length ? "look" : "think") });
     var imgs = images.length ? images : null;
     (isChatMode(m) ? api.chat_send(sid, text, imgs, m, !!now) : api.job_start(sid, text, m, imgs, !!now)).then(function (r) {
       if (!r || !r.ok) { v.fail((r && r.error) || "Atlas could not start. Please try again."); return; }
@@ -2795,6 +4454,60 @@
     paintThink();
   })();
 
+  /* ---------- the maker's logo next to a model ---------- */
+  var LOGO_BY_NAME = [["claude", /claude|opus|sonnet|haiku|fable/], ["gemma", /gemma/], ["gemini", /gemini/], ["qwen", /qwen/], ["deepseek", /deepseek/],
+    ["nvidia", /nemotron|nvidia/], ["mistral", /mistral|ministral|mixtral|devstral|codestral|magistral/], ["meta", /llama/], ["openai", /gpt|openai|whisper/],
+    ["microsoft", /\bphi[-\d ]|microsoft/], ["zai", /\bglm|z-ai|z\.ai/], ["kimi", /kimi/], ["moonshot", /moonshot/], ["minimax", /minimax/], ["grok", /grok/],
+    ["cohere", /cohere|command[- ]?(r|a)\b|\baya\b/], ["liquid", /liquid|\blfm/], ["ibm", /granite|\bibm/], ["nousresearch", /nous|hermes/], ["tencent", /hunyuan|tencent/],
+    ["baidu", /ernie|baidu/], ["stepfun", /stepfun|\bstep[- ]?\d/], ["openrouter", /openrouter|free router/], ["google", /google/], ["primeintellect", /prime/]];
+  function logoName(id, label) {
+    id = String(id || "").toLowerCase(); var name = String(label || "").toLowerCase();
+    var maker = id.indexOf("or:") === 0 ? id.slice(3).replace(/^~/, "").split("/")[0] : "";
+    var own = { anthropic: "claude", nvidia: "nvidia", mistralai: "mistral", "meta-llama": "meta", openai: "openai", "z-ai": "zai", "x-ai": "grok", deepseek: "deepseek", qwen: "qwen", openrouter: "openrouter", liquid: "liquid" }[maker];
+    if (own) return own;
+    var first = name.split(/[\s:-]/)[0];   // "DeepSeek R1 Distill Qwen" is a DeepSeek
+    if (/^(ol|hf):/.test(id)) for (var k = 0; k < LOGO_BY_NAME.length; k++) if (LOGO_BY_NAME[k][1].test(first)) return LOGO_BY_NAME[k][0];
+    var text = name + " " + (id === "qwen" ? "qwen" : id.replace(/^(or|ol|hf):/, "")) + (id === "claude" || id === "opus" || id === "fable" || id === "auto" ? " claude" : "");
+    for (var i = 0; i < LOGO_BY_NAME.length; i++) if (LOGO_BY_NAME[i][1].test(text)) return LOGO_BY_NAME[i][0];
+    return "";
+  }
+  function logoEl(id, label) { // the logo, or a small letter when we have none
+    var key = id === "atlas" ? "" : logoName(id, label), got = key && window.ATLAS_LOGOS && window.ATLAS_LOGOS[key];
+    var e = document.createElement("i"); e.className = "mlogo"; e.setAttribute("aria-hidden", "true");
+    if (id === "atlas") { e.classList.add("own"); e.dataset.logo = "atlas"; return e; }   // Atlas's own picture, see .mlogo.own
+    if (!got) { e.classList.add("letter"); e.dataset.l = String(label || id || "?").replace(/^Claude /, "").charAt(0).toUpperCase(); return e; }
+    e.dataset.logo = key;
+    if (got[1]) { e.classList.add("mono"); e.style.webkitMaskImage = e.style.maskImage = 'url("' + got[0] + '")'; }
+    else e.style.backgroundImage = 'url("' + got[0] + '")';
+    return e;
+  }
+  window.atlasLogo = logoEl;
+  function whoLine(userBubble, id) { // under your message: which model answers it
+    var u = userBubble && userBubble.closest(".msg"); if (!u || !id) return null;
+    var next = u.nextElementSibling; if (next && next.classList.contains("who-line")) next.remove();
+    var label = modeLabel(id), w = document.createElement("div"); w.className = "who-line";
+    var t = document.createElement("span"); t.textContent = String(label).replace(/^Claude /, "");
+    w.appendChild(logoEl(id, label)); w.appendChild(t); u.after(w); return w;
+  }
+  var whoStore = {};
+  try { whoStore = JSON.parse(localStorage.getItem("auraWho") || "{}") || {}; } catch (e) { whoStore = {}; }
+  function whoKeep() {
+    var out = whoStore;
+    if (incogId && whoStore[incogId]) { out = {}; Object.keys(whoStore).forEach(function (k) { if (k !== incogId) out[k] = whoStore[k]; }); }
+    try { localStorage.setItem("auraWho", JSON.stringify(out)); } catch (e) { /* ignore */ }
+    if (api && api.ui_set) api.ui_set("who", out).catch(noop);
+  }
+  function whoSave(sid, turn, id) {
+    if (goneChats[sid] || turn < 0) return;
+    var c = whoStore[sid] || {}; delete whoStore[sid]; whoStore[sid] = c; c[turn] = id;
+    var ks = Object.keys(whoStore); while (ks.length > 300) delete whoStore[ks.shift()];
+    whoKeep();
+  }
+  function whoRestore(sid) {
+    var c = whoStore[sid]; if (!c) return;
+    var users = messagesEl.querySelectorAll(".msg.user");
+    Object.keys(c).forEach(function (k) { var u = users[+k]; if (u) whoLine(u.querySelector(".bubble"), c[k]); });
+  }
   function buildPills() {
     var wrap = $("pills");
     MODES.forEach(function (m) {
@@ -2827,9 +4540,11 @@
   }
   function uiRestore() { // what was saved before the app was closed
     if (!api.ui_get) return Promise.resolve();
-    return Promise.all([api.ui_get("modes"), api.ui_get("work")]).then(function (r) {
+    return Promise.all([api.ui_get("modes"), api.ui_get("work"), api.ui_get("who")]).then(function (r) {
+      if (r[2] && Object.keys(r[2]).length) { whoStore = r[2]; try { localStorage.setItem("auraWho", JSON.stringify(whoStore)); } catch (e) { /* ignore */ } }
       if (r[0] && r[0].last) { lastMode = r[0].last; chatModes = r[0].chats || {}; }
-      if (r[1] && Object.keys(r[1]).length) workStore = r[1];
+      if (r[1] && Object.keys(r[1]).length) { workStore = r[1]; try { localStorage.setItem("auraWork", JSON.stringify(workStore)); } catch (e) { /* ignore */ } }
+      if (settings.startWith) lastMode = settings.startWith;   // Settings: Start Atlas in mode
     }).catch(noop);
   }
   function modeFor(sid) {
@@ -2849,6 +4564,7 @@
 
   /* ---------- composer ---------- */
   function autoGrow() {
+    $("composer").classList.toggle("has-text", !!input.value.trim());   // also when the box is emptied without typing (a command)
     if (!input.value) { input.style.height = ""; return; } // empty: one row, whatever the hint text says
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 160) + "px";
@@ -3110,7 +4826,7 @@
   function siteVer(r) { return r ? (r.stamp || r.mtime) : 0; }
   var settleTimer = null;
   var noticeVer = "";
-  function showSite(r, force) {
+  function showSite(r, force, owner) {   // owner: the chat that asked for it ("-" = none; left out = this chat)
     if (force || paneOpen()) ensureBrowserTab();
     if (!force && lastSite && lastSite.path === r.path && siteVer(lastSite) === siteVer(r) && paneOpen()) return;
     if (!force && r.settled === false && api) { // files are still being written: wait until they stop, then show
@@ -3123,7 +4839,8 @@
     var same = lastSite && lastSite.path === r.path;
     if (!same) sitePage = "";
     lastSite = r;
-    if (currentId && api && r.path) api.remember_site(currentId, r.path).catch(noop);
+    var who = owner === undefined || owner === "" ? currentId : owner === "-" ? "" : owner;
+    if (who && api && r.path) api.remember_site(who, r.path).catch(noop);
     if (!force && !paneOpen()) {   // never pop the pane open by itself: just say it is ready (once per change)
       var ver = r.path + "|" + siteVer(r);
       if (ver !== noticeVer) { noticeVer = ver; toast("A website is ready. Open the overview panel to see it."); }
@@ -3260,7 +4977,7 @@
       if (picking) toast("Click the part of the site you want to change (Esc to cancel).");
     });
     /* ---- Code view: read and edit the site's source, Save reloads the preview ---- */
-    var vPrev = bar.querySelector("#psViewPrev"), vCode = bar.querySelector("#psViewCode"), codeRel = "", codeDirty = false;
+    var vPrev = bar.querySelector("#psViewPrev"), vCode = bar.querySelector("#psViewCode"), codeRel = "", codeDirty = false, codeBase = "", codeTime = null, codeSeq = 0;   // codeBase = the site the open code belongs to
     var cv = document.createElement("div"); cv.id = "pvCode"; cv.hidden = true;
     cv.innerHTML = '<div class="pc-bar"><select id="pcFile" aria-label="File"></select><span class="pc-state" id="pcState"></span><span class="ps-fill"></span><button type="button" id="pcRevert">Revert</button><button type="button" id="pcSave">Save</button></div>' +
       '<div class="pc-edit"><pre id="pcGut" aria-hidden="true"></pre><textarea id="pcText" spellcheck="false" wrap="off" aria-label="Source code"></textarea></div>';
@@ -3273,10 +4990,12 @@
     }
     function paintState(t) { pcState.textContent = t || (codeDirty ? "Unsaved changes" : ""); cv.classList.toggle("dirty", codeDirty); }
     function loadFile(rel) {
-      if (!api || !projectBase()) return;
-      api.site_read(projectBase(), rel).then(function (r) {
-        if (!r || !r.ok) { toast((r && r.error) || "Could not open that file."); return; }
-        codeRel = rel; pcText.value = r.text; codeDirty = false; gutter(); paintState(""); pcText.scrollTop = 0;
+      if (!api || !codeBase) return;
+      var base = codeBase, n = ++codeSeq;
+      api.site_read(base, rel).then(function (r) {
+        if (n !== codeSeq || base !== codeBase) return;
+        if (!r || !r.ok) { toast((r && r.error) || "Could not open that file."); if (codeRel) pcFile.value = codeRel; return; }
+        codeRel = rel; codeTime = r.mtime == null ? null : r.mtime; pcText.value = r.text; codeDirty = false; gutter(); paintState(""); pcText.scrollTop = 0;
       }).catch(noop);
     }
     function setView(code) {
@@ -3286,7 +5005,13 @@
       cv.hidden = !code; pane.classList.toggle("code-view", code);
       if (!code) return;
       if (setNote && noting) setNote(false);
-      api.site_files(projectBase()).then(function (list) {
+      var base = projectBase();
+      if (base !== codeBase) {
+        if (codeDirty && codeRel && !window.confirm("You have unsaved changes in " + codeRel + " of the other site. Lose them and open this site's code?")) return;   // the old editor stays, and Save still goes to its own site
+        codeBase = base; codeRel = ""; codeDirty = false; codeTime = null; codeSeq++; pcText.value = ""; pcFile.innerHTML = ""; gutter(); paintState("");
+      }
+      api.site_files(base).then(function (list) {
+        if (base !== codeBase) return;
         pcFile.innerHTML = "";
         (list || []).forEach(function (f) { var o = document.createElement("option"); o.value = f; o.textContent = f; pcFile.appendChild(o); });
         var want = showingSite() ? (sitePage && list.indexOf(sitePage) >= 0 ? sitePage : (list.indexOf(String(lastSite.name)) >= 0 ? String(lastSite.name) : (list[0] || ""))) : (list.indexOf("src/app/page.tsx") >= 0 ? "src/app/page.tsx" : (list[0] || ""));
@@ -3296,12 +5021,23 @@
         setTimeout(function () { pcText.focus(); }, 50);
       }).catch(noop);
     }
-    function saveCode() {
-      if (!api || !projectBase() || !codeRel) return;
-      api.site_write(projectBase(), codeRel, pcText.value).then(function (r) {
+    setInterval(function () {   // another site came into the preview while its code view is open: show that site's code (never over unsaved edits)
+      if (!cv.hidden && !codeDirty && projectBase() && projectBase() !== codeBase) setView(true);
+    }, 700);
+    function saveCode(force) {
+      if (!api || !codeBase || !codeRel) return;
+      var base = codeBase, rel = codeRel, text = pcText.value;
+      api.site_write(base, rel, text, force === true ? null : codeTime).then(function (r) {
+        if (r && r.changed) {
+          if (base === codeBase && rel === codeRel && window.confirm(rel + " was changed while you were editing it. Save yours anyway? (The other version is kept as a backup.)")) saveCode(true);
+          return;
+        }
         if (!r || !r.ok) { toast((r && r.error) || "Could not save."); return; }
-        codeDirty = false; paintState("Saved");
+        if (base !== codeBase || rel !== codeRel) return;
+        codeTime = r.mtime == null ? null : r.mtime;
+        codeDirty = pcText.value !== text; paintState(codeDirty ? "" : "Saved");
         setTimeout(function () { if (!codeDirty) paintState(""); }, 1800);
+        if (base !== projectBase()) return;
         if (showingSite()) showSite(lastSite, true); else if (curUrl) navigate(curUrl, false);   // reload the preview behind the editor
       }).catch(function () { toast("Could not save."); });
     }
@@ -3321,7 +5057,7 @@
         codeDirty = true; paintState(""); gutter();
       }
     });
-    cv.querySelector("#pcSave").addEventListener("click", saveCode);
+    cv.querySelector("#pcSave").addEventListener("click", function () { saveCode(); });
     cv.querySelector("#pcRevert").addEventListener("click", function () { if (codeRel) loadFile(codeRel); });
     var note = bar.querySelector("#psNote"), noting = false, notes = [];
     var tray = document.createElement("div"); tray.id = "pvNotes"; tray.hidden = true;
@@ -3358,12 +5094,12 @@
         return n.n + ". " + n.tag + (n.text ? ' "' + n.text + '"' : "") + " (CSS: " + n.sel + ")\n   Change: " + n.comment;
       });
       var msg = "Please fix these things in my website (" + where + ", page " + notes[0].page + "). Each numbered note points at one exact element or selected area on the page; the attached screenshots show each one up close, in the same order, with its numbered orange pin:\n\n" + lines.join("\n");
+      var shots = [];
       function finish() {
         tray.style.visibility = "";
-        input.value = msg; input.dispatchEvent(new Event("input", { bubbles: true }));
         try { frame.contentWindow.postMessage({ aura: "annot-clear" }, "*"); } catch (x) { /* ignore */ }
         notes = []; setNote(false);
-        $("sendBtn").click();
+        sendAs(msg, shots);
       }
       var r = frame.getBoundingClientRect();
       tray.style.visibility = "hidden";
@@ -3377,29 +5113,45 @@
           }
           var b = boxes[k++];
           api.capture_region(b[0], b[1], b[2], b[3], window.innerWidth).then(function (res) {
-            if (res && res.ok) { pics.push({ media_type: res.media_type, data: res.data }); got++; renderThumbs(); }
+            if (res && res.ok) { shots.push({ media_type: res.media_type, data: res.data }); got++; }
             next();
           }).catch(next);
         }
         next();
       }
-      var asked = false;
-      function onRects(e) {
-        var d = e.data || {}; if (d.aura !== "annot-rects" || e.source !== frame.contentWindow) return;
-        window.removeEventListener("message", onRects); if (asked === "done") return; asked = "done";
-        var k = r.width / Math.max(1, d.vw || frame.clientWidth), pad = 28;   // the page may be shown smaller (desktop fit, phone, tablet)
-        var boxes = (d.rects || []).slice(0, 6).map(function (q) {
-          if (!q) return null;
-          var x1 = Math.max(r.left, r.left + (q.x - pad) * k), y1 = Math.max(r.top, r.top + (q.y - pad) * k);
-          var x2 = Math.min(r.right, r.left + (q.x + q.w + pad) * k), y2 = Math.min(r.bottom, r.top + (q.y + q.h + pad) * k);
-          return (x2 - x1 >= 24 && y2 - y1 >= 24) ? [x1, y1, x2 - x1, y2 - y1] : null;
-        }).filter(Boolean);
-        shoot(boxes);
+      function rectOf(k) {   // the page scrolls note k into view and says where it is now
+        return new Promise(function (res) {
+          function on(e) { var d = e.data || {}; if (d.aura !== "annot-rect" || d.k !== k || e.source !== frame.contentWindow) return; window.removeEventListener("message", on); clearTimeout(to); res(d); }
+          var to = setTimeout(function () { window.removeEventListener("message", on); res(null); }, 1200);
+          window.addEventListener("message", on);
+          try { frame.contentWindow.postMessage({ aura: "annot-show", k: k }, "*"); } catch (x) { clearTimeout(to); res(null); }
+        });
       }
-      window.addEventListener("message", onRects);
-      setTimeout(function () {   // let the bar disappear, then take the pictures
-        try { frame.contentWindow.postMessage({ aura: "annot-rects" }, "*"); } catch (x) { /* ignore */ }
-        setTimeout(function () { if (!asked) { asked = "done"; window.removeEventListener("message", onRects); shoot([]); } }, 700);   // the page did not answer: the whole page
+      function boxOf(d) {
+        var q = d && d.rect; if (!q) return null;
+        var k = r.width / Math.max(1, d.vw || frame.clientWidth), pad = 28;   // the page may be shown smaller (desktop fit, phone, tablet)
+        var x1 = Math.max(r.left, r.left + (q.x - pad) * k), y1 = Math.max(r.top, r.top + (q.y - pad) * k);
+        var x2 = Math.min(r.right, r.left + (q.x + q.w + pad) * k), y2 = Math.min(r.bottom, r.top + (q.y + q.h + pad) * k);
+        return (x2 - x1 >= 24 && y2 - y1 >= 24) ? [x1, y1, x2 - x1, y2 - y1] : null;
+      }
+      setTimeout(function () {   // let the bar disappear, then one picture per note, each scrolled into view first
+        if (!api || !api.capture_region) { finish(); return; }
+        var k = 0, n = Math.min(notes.length, 6), got = 0;
+        function next() {
+          if (k >= n) {
+            try { frame.contentWindow.postMessage({ aura: "annot-restore" }, "*"); } catch (x) { /* ignore */ }
+            if (got) { finish(); return; }
+            shoot([]); return;   // nothing could be taken: the whole page
+          }
+          rectOf(k++).then(function (d) {
+            var b = boxOf(d); if (!b) { next(); return; }
+            api.capture_region(b[0], b[1], b[2], b[3], window.innerWidth).then(function (res) {
+              if (res && res.ok) { shots.push({ media_type: res.media_type, data: res.data }); got++; }
+              next();
+            }).catch(next);
+          });
+        }
+        next();
       }, 140);
     });
     window.addEventListener("message", function (e) {
@@ -3421,17 +5173,13 @@
       setPick(false);
       var where = projectLabel();
       var what = d.tag + (d.text ? ' "' + d.text + '"' : "");
-      input.value = "In my website (" + where + ", page " + d.page + "), change the " + what + " (CSS: " + d.sel + "): ";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+      addToDraft("In my website (" + where + ", page " + d.page + "), change the " + what + " (CSS: " + d.sel + "): ");
       toast("Now say what to change, then press Enter.");
     });
     bar.querySelector("#psPub").addEventListener("click", function () {
       if (!showingSite() || !lastSite || !lastSite.path) { toast("Open one of your sites in the preview first."); return; }
       var dir = String(lastSite.path).replace(/[\\/][^\\/]*$/, "");
-      input.value = "Publish my website folder " + dir + " online for free with GitHub Pages (use the gh command line tool, make a new public repository named after the site), then give me the link.";
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus();
+      addToDraft("Publish my website folder " + dir + " online for free with GitHub Pages (use the gh command line tool, make a new public repository named after the site), then give me the link.");
       toast("Press Enter to put the site online (it becomes public).");
     });
   }
@@ -3452,7 +5200,15 @@
     el.hidden = !on;
     if (!on) return;
     var active = (sitePage || (lastSite && lastSite.name) || "").toLowerCase();
+    var key = sitePages.join("|") + "#" + !!(api && api.delete_site_page);
+    if (el.dataset.key === key && el.querySelector(".pv-pg")) { markPage(active); return; }   // same pages: just move the underline
+    el.dataset.key = key;
     el.textContent = "";
+    if (!pvInd) {
+      pvInd = document.createElement("span"); pvInd.className = "pv-ind"; pvInd.setAttribute("aria-hidden", "true");
+      if (window.ResizeObserver) new ResizeObserver(function () { moveInd(false); }).observe(el);   // pane resized or shown again
+    }
+    el.appendChild(pvInd);
     sitePages.forEach(function (p) {
       var b = document.createElement("button"); b.type = "button"; b.className = "pv-page"; b.setAttribute("role", "tab");
       b.textContent = p.replace(/\.html?$/i, "").replace(/(^|\/)index$/i, "$1").replace(/\/$/, "") || "Home";
@@ -3461,11 +5217,68 @@
       b.classList.toggle("on", isOn); b.setAttribute("aria-selected", isOn ? "true" : "false");
       b.addEventListener("click", function () {
         if (!lastSite) return;
-        sitePage = p; paintPages();
+        sitePage = p; markPage(p);
         navigate(siteBase() + encPath(p) + "?t=" + Date.now());
       });
-      el.appendChild(b);
+      var wrap = document.createElement("span"); wrap.className = "pv-pg" + (isOn ? " on" : ""); wrap.dataset.p = p;
+      wrap.appendChild(b);
+      if (api && api.delete_site_page) {
+        var x = document.createElement("button"); x.type = "button"; x.className = "pv-x"; x.title = "Delete this page"; x.setAttribute("aria-label", "Delete " + b.textContent);
+        x.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6"/></svg>';
+        x.addEventListener("click", function (e) { e.stopPropagation(); deletePage(p, b.textContent); });
+        wrap.appendChild(x);
+      }
+      el.appendChild(wrap);
     });
+    moveInd(false);
+  }
+  var pvInd = null;
+  function markPage(p) {   // switch the active tab in place (no rebuild), the underline slides over
+    var el = $("pvPages"); if (!el) return;
+    Array.prototype.forEach.call(el.querySelectorAll(".pv-pg"), function (w) {
+      var on = w.dataset.p.toLowerCase() === String(p).toLowerCase(), b = w.querySelector(".pv-page");
+      w.classList.toggle("on", on); b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    moveInd(true);
+  }
+  function moveInd(animate) {
+    var el = $("pvPages"), w = el && el.querySelector(".pv-pg.on"), b = w && w.querySelector(".pv-page");
+    if (!pvInd) return;
+    if (!b) { pvInd.style.opacity = "0"; return; }
+    var cs = getComputedStyle(b), pl = parseFloat(cs.paddingLeft) || 0, pr = parseFloat(cs.paddingRight) || 0;
+    var x = w.offsetLeft + pl, wd = Math.max(8, b.offsetWidth - pl - pr);
+    if (!animate) pvInd.style.transition = "none";
+    pvInd.style.opacity = "1"; pvInd.style.width = wd + "px"; pvInd.style.transform = "translateX(" + x + "px)";
+    if (!animate) { void pvInd.offsetWidth; pvInd.style.transition = ""; }
+  }
+  function collapseTab(p, done) {   // the deleted tab shrinks away and the others glide over
+    var el = $("pvPages"), w = null;
+    if (el) Array.prototype.forEach.call(el.querySelectorAll(".pv-pg"), function (x) { if (x.dataset.p === p) w = x; });
+    if (!w || (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches)) { done(); return; }
+    w.style.width = w.offsetWidth + "px"; void w.offsetWidth;
+    w.classList.add("gone");
+    var fin = false, end = function () { if (fin) return; fin = true; done(); };
+    w.addEventListener("transitionend", function (e) { if (e.propertyName === "width") end(); });
+    setTimeout(end, 220);
+  }
+  function deletePage(p, label) {
+    var site = lastSite; if (!site || !api) return;
+    askConfirm({ title: "Delete \u201c" + label + "\u201d?", text: p + " goes to the Recycle Bin, so you can still get it back.", ok: "Delete", danger: true })
+      .then(function (yes) {
+        if (!yes) return;
+        return api.delete_site_page(site.path, p).then(function (r) {
+          if (!r || !r.ok) { toast((r && r.status) || "Could not delete that page."); return; }
+          toast(r.status);
+          var shown = (sitePage || site.name || "").toLowerCase();
+          sitePages = r.pages || [];
+          collapseTab(p, function () {
+            if (shown !== p.toLowerCase()) { paintPages(); return; }
+            sitePage = "";
+            if (!r.next) { sitePages = []; paintPages(); return; }
+            api.open_site(r.next).then(function (o) { if (o && o.found) showSite(o, true); else paintPages(); }).catch(noop);
+          });
+        });
+      }).catch(noop);
   }
   function dropOn(on) { pane.classList.toggle("drop-on", !!on && paneOpen() && !!showingSite() && !ovOn); }
   function siteDrop(files) {
@@ -3905,7 +5718,7 @@
         b.addEventListener("click", function () {
           if (p.kind === "app" && p.running) { openInPane(p.url); return; }
           if (p.kind === "app") {   // not running: ask Atlas to start it and show it
-            input.value = "Start my project " + p.name + " (" + p.path + ") with its dev server in the background and show it in the Atlas preview panel."; input.dispatchEvent(new Event("input", { bubbles: true })); $("sendBtn").click(); return;
+            sendAs("Start my project " + p.name + " (" + p.path + ") with its dev server in the background and show it in the Atlas preview panel."); return;
           }
           api.open_site(p.path + "\\index.html").then(function (r) { if (r && r.found) { newTab("browser"); showSite(r, true); } else toast("That website is not available any more."); }).catch(noop);
         });
@@ -4024,7 +5837,8 @@
   function pollOpen() {
     api.poll_open().then(function (list) {
       if (list && list.length) {   // the assistant was asked to open a page (preview it, show it): it opens in its own Browser tab
-        var u = list[list.length - 1]; uiLog("open request: " + u);
+        var last = list[list.length - 1], u = typeof last === "string" ? last : last.url, owner = typeof last === "string" ? "" : last.chat || "";
+        uiLog("open request: " + u);
         var pm = /^https?:\/\/127\.0\.0\.1:(\d+)\//.exec(u);
         if (pm && +pm[1] > 20000 && api.site_from_url) {   // one of Atlas's own sites: open it as a site (name, Code, Annotate)
           api.site_from_url(u).then(function (r) {
@@ -4032,7 +5846,7 @@
             var ex = tabs.filter(function (t) { return t.kind === "browser" && siteKey(t === activeTab ? curUrl : t.url) === siteKey(u); })[0];
             setPaneOpen(true);
             if (ex) { if (ex !== activeTab) activate(ex); } else if (activeTab && activeTab.kind === "preview") convertTab(activeTab, "browser"); else newTab("browser");
-            showSite(r, true);
+            showSite(r, true, owner);
           }).catch(function () { openInPane(u); });
         } else openInPane(u);
       }
@@ -4145,8 +5959,8 @@
       add(item("Copy", "Ctrl+C", !!sel, function () { if (!document.execCommand("copy") && navigator.clipboard) navigator.clipboard.writeText(sel).catch(function () {}); }));
       if (editable) {
         add(item("Paste", "Ctrl+V", true, function () {
-          if (api && api.clipboard_text) api.clipboard_text().then(function (s) { if (s) insert(t, s); }).catch(function () {});
-          else if (navigator.clipboard && navigator.clipboard.readText) navigator.clipboard.readText().then(function (s) { if (s) insert(t, s); }).catch(function () {});
+          if (api && api.clipboard_text) api.clipboard_text().then(function (s) { if (s && !window.atlasPasteLong(t, s)) insert(t, s); }).catch(function () {});
+          else if (navigator.clipboard && navigator.clipboard.readText) navigator.clipboard.readText().then(function (s) { if (s && !window.atlasPasteLong(t, s)) insert(t, s); }).catch(function () {});
         }));
         add(item("Select all", "Ctrl+A", true, function () { t.focus(); if (t.select) t.select(); else document.execCommand("selectAll"); }));
         if (api && api.spell_check && "value" in t && t.value.trim()) {
@@ -4448,7 +6262,7 @@
       el.focus();
       if (navigator.clipboard && navigator.clipboard.readText) {
         navigator.clipboard.readText().then(function (t) {
-          if (!t) return;
+          if (!t || window.atlasPasteLong(el, t)) return;
           if (!document.execCommand("insertText", false, t)) {
             var a = el.selectionStart, b = el.selectionEnd; el.value = el.value.slice(0, a) + t + el.value.slice(b);
             el.selectionStart = el.selectionEnd = a + t.length; el.dispatchEvent(new Event("input"));
@@ -4578,6 +6392,7 @@
       /* the shortcuts shown in the menu */
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return;
       var k = (e.key || "").toLowerCase(), act = null;
+      if (!e.shiftKey && /^[nos]$/.test(k) && e.target && e.target.closest && e.target.closest("#pvCode, #pvTerm")) { e.preventDefault(); return; }   // the code editor and the terminal use these keys themselves
       if (k === "n" && !e.shiftKey) act = function () { $("newChat").click(); };
       else if (k === "o" && !e.shiftKey) act = addFiles;
       else if (k === "s" && !e.shiftKey) act = saveChat;
@@ -4617,11 +6432,18 @@
 
   /* ---------- keyboard + press feedback ---------- */
   function termVisible() { return $("termView").style.display !== "none"; }
+  var escTaken = false;   // Esc closes a small open thing first; only a free Esc stops the answer (looked up before anything reacts to the key)
+  window.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape") return;
+    var eff = effMenuEl(), att = $("attMenu"), mic = $("micBtn");
+    escTaken = !!((window.atlasConnections && window.atlasConnections.isOpen()) || (eff && !eff.hidden) || $("pvMoreMenu") || $("pvPlusMenu") ||
+      $("ctxMenu") || (att && !att.hidden) || (mic && mic.classList.contains("rec")) || typingElsewhere());
+  }, true);
   document.addEventListener("keydown", function (e) {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key && e.key.toLowerCase() === "b") {
       e.preventDefault(); setSidebar(sbHidden); return;
     }
-    if (e.key === "Escape" && stopFn) { e.preventDefault(); stopFn(); return; }
+    if (e.key === "Escape" && stopFn && !escTaken && !e.defaultPrevented) { e.preventDefault(); stopFn(); return; }
     // Typing anywhere goes to the text box (letters, digits, symbols; Space/Enter keep working on buttons).
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !e.key || e.key.length !== 1 || e.key === " ") return;
     var a = document.activeElement;
@@ -4704,13 +6526,12 @@
 
   /* ---------- the model list: Claude (your account), this PC, OpenRouter ---------- */
   function loadModels() {
-    if (!api || !api.model_catalog) return;
-    api.model_catalog(false).then(function (list) {
+    if (!api || !api.model_catalog) return Promise.resolve();
+    return api.model_catalog(false).then(function (list) {
       if (!list || !list.length) return;
       var keep = chatModes[currentId] || lastMode || mode;
       MODES = list.map(function (m) {
-        var claude = String(m.group || "") === "Anthropic";
-        return { id: m.id, label: m.label, full: claude ? "Claude " + m.label : m.label, tip: m.desc || "", group: m.group || "",
+        return { id: m.id, label: m.label, full: m.label, tip: (m.desc || "").replace("this PC", modelPc), group: m.group || "",
                  meta: m.meta || "", compact: !!m.compact, think: !!m.think, effort: !!m.effort,
                  prov: m.provider || (m.group === "Anthropic" ? "Anthropic" : m.group === "Local" ? "Local" : m.group === "Atlas" ? "Atlas" : "") };
       });
@@ -4726,6 +6547,20 @@
     started = true;
     api = window.pywebview.api;
     var restored = uiRestore();
+    if (api.is_tuner) api.is_tuner().then(function (t) { // the separate Atlas Tuner: always Opus, working on the real Atlas
+      if (!t) return;
+      window.atlasTuner = true;
+      document.body.classList.add("tuner");
+      document.title = "Atlas Tuner";
+      MODES.forEach(function (m) { if (m.id === "opus") setMode(m); });
+    }).catch(noop);
+    agentsLoad().then(function () { renderSessions(); agentPaint(); paintPlaceholder(); });
+    if (api.engine_state) api.engine_state().then(function (s) { // the models run on another PC: the tips say so
+      if (!s || !s.pc) return; modelPc = s.pc;
+      MODES.forEach(function (m) { m.tip = m.tip.replace("this PC", s.pc); });
+      Array.prototype.forEach.call($("pills").children, function (b) { b.title = b.title.replace("this PC", s.pc); });
+      $("pillHint").textContent = $("pillHint").textContent.replace("this PC", s.pc);
+    }).catch(noop);
     if (api.cloud_only) api.cloud_only().then(function (c) { // this PC has no local helper: Atlas mode only
       if (!c) { restored.then(loadModels); return; }
       window.atlasCloud = true;
@@ -4758,6 +6593,12 @@
   $("newChat").addEventListener("click", function () {
     if (!api) { toast("One moment, still loading."); return; }
     newChat().then(freshStart); // the chat you leave keeps working in the background
+  });
+  $("incogClose").addEventListener("click", function () { if (api) newChat().then(freshStart); });   // X = leave incognito (it is deleted)
+  $("incogChat").addEventListener("click", function () {
+    if (!api) { toast("One moment, still loading."); return; }
+    if (incogId && currentId === incogId) { newChat().then(freshStart); return; }   // click again = leave incognito
+    newChat(true).then(freshStart);
   });
   /* Attach menu: Files, Photos, Folder, Link */
   (function attachMenu() {
@@ -4834,7 +6675,7 @@
     api.term_restart().then(function () { term.reset(); return api.term_start(term.cols, term.rows); }).catch(noop);
   });
   /* ---------- settings ---------- */
-  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startMode: "atlas", speak: false, notify: true };
+  var DEFAULTS = { size: "normal", calm: false, enterSends: true, startWith: "", speak: false, notify: true };
   var settings = (function () {
     var o = {}, k;
     try { o = JSON.parse(localStorage.getItem("auraSettings") || "{}") || {}; } catch (e) { o = {}; }
@@ -5211,6 +7052,169 @@
       });
     }).catch(noop);
   }
+  /* Settings > Local models: what is on this PC, and models that can be downloaded (Atlas's own engine) */
+  function useLocal(name, label) { // pick a model of this PC for the open chat
+    return loadModels().then(function () {
+      var m = MODES.filter(function (x) { return x.id === "ol:" + name; })[0] || MODES.filter(function (x) { return x.id === "qwen" && name === "qwen3.8:27b"; })[0];   // the main helper has its own row
+      if (!m) { toast(label + " is not ready yet."); return; }
+      keepMode(currentId, m.id); setMode(m); toast("Atlas now uses " + label + ".");
+    });
+  }
+  var setupTimer = 0;
+  function watchSetup() { // the one-click setup goes on when Settings is closed: say when it is done
+    if (setupTimer) return;
+    setupTimer = setInterval(function () {
+      api.engine_state().then(function (s) {
+        var b = s && s.best, open = !!document.getElementById("setLocal");
+        if (!setupTimer || (b && b.dl && b.dl.running)) return;
+        clearInterval(setupTimer); setupTimer = 0;
+        if (s && s.fresh) {
+          api.engine_do("seen", "");
+          if (open || !messagesEl.querySelector(".msg")) useLocal(s.fresh, b.label);   // never change the model in the middle of a chat
+          else { loadModels(); toast(b.label + " is ready. Pick it in the model menu."); }
+        } else if (b && b.dl && b.dl.error && !open) toast("The model setup stopped: " + b.dl.error);
+      }).catch(noop);
+    }, 2000);
+  }
+  /* a model is downloading: say when it is ready, also when Settings and the model menu are closed */
+  var getting = {}, getTimer = 0;
+  function watchGet(id, label) {
+    if (id) getting[id] = label;
+    if (getTimer) return;
+    getTimer = setInterval(function () {
+      api.engine_state().then(function (s) {
+        if (!s || !s.models) return;
+        var dls = {}; s.more.concat(s.found || []).forEach(function (m) { dls[m.id] = m.dl; });
+        Object.keys(getting).forEach(function (k) {
+          if (dls[k] && dls[k].running) return;
+          var name = getting[k]; delete getting[k];
+          if (dls[k] && dls[k].error) toast(name + ": " + dls[k].error);
+          else if ((s.have || []).indexOf(k) >= 0 || s.models.some(function (m) { return m.name === k; })) { loadModels(); toast(name + " is ready. Pick it in the model menu."); }
+        });
+        if (!Object.keys(getting).length) { clearInterval(getTimer); getTimer = 0; }
+      }).catch(noop);
+    }, 2000);
+  }
+  window.atlasDl = function (b, word, pct) {   // the round download button: arrow, ring with a stop square, or try again
+    var P = { Get: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', "Try again": '<path d="M20 12a8 8 0 1 1-2.500-5.800M20 3.500V8h-4.500"/>', Stop: '<rect x="8" y="8" width="8" height="8" rx="1.500"/>' };
+    b.classList.add("dl-btn"); b.classList.toggle("on", word === "Stop"); b.title = word;
+    b.innerHTML = (word === "Stop" ? '<svg class="ring" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="p" cx="15" cy="15" r="13" pathLength="100"/></svg>' : "") +
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' + P[word] + "</svg><span>" + word + "</span>";
+    if (word === "Stop") b.style.setProperty("--p", Math.max(0, Math.min(100, +pct || 0)));
+    return b;
+  };
+  window.atlasModels = {   // for the model menu
+    on: function () { return !!(api && api.engine_state && api.engine_search); },
+    reload: function () { return loadModels(); },
+    state: function () { return api.engine_state(); },
+    search: function (q, start) { return api.engine_search(q, start || 0, !!settings.uncensored); },
+    get: function (id, label) { return api.engine_do("get", id).then(function (r) { if (r && r.ok) watchGet(id, label); return r; }); },
+    stop: function (id) { delete getting[id]; return api.engine_do("stop", id); }
+  };
+  function localModels(sec) {
+    var box = sec.querySelector(".lm-list"), note = sec.querySelector(".mem-note"), timer = 0, had = "", found = null, asked = 0;
+    var form = sec.querySelector("form"), inp = form.querySelector("input"), go = form.querySelector("button"), FIT = fitWords("this PC");
+    function fitWords(pc) { return { good: "runs well on " + pc, slow: "slow on " + pc, no: "too big for " + pc, "new": "needs a newer Atlas" }; }
+    function gb(n) { return (n / 1e9).toFixed(1) + " GB"; }
+    function row(title, small, btn, danger, fn, pct, main) {
+      var r = document.createElement("div"); r.className = "set-row";
+      var t = document.createElement("div"); t.className = "t";
+      var b = document.createElement("b"); b.textContent = title;
+      var s = document.createElement("small"); s.textContent = small;
+      t.appendChild(b); t.appendChild(s); r.appendChild(t);
+      if (btn) { var x = document.createElement("button"); x.type = "button"; x.className = "set-btn" + (danger ? " danger" : main ? " primary" : ""); x.textContent = btn;
+        if (btn === "Get" || btn === "Stop" || btn === "Try again") window.atlasDl(x, btn, pct);
+        x.setAttribute("aria-label", btn + " " + title); x.addEventListener("click", function () { x.disabled = true; fn(); }); r.appendChild(x); }
+      box.appendChild(r);
+    }
+    function act(what, name, label) { return (what === "get" ? window.atlasModels.get(name, label) : what === "stop" && name !== "setup" ? window.atlasModels.stop(name) : api.engine_do(what, name)).then(function (r) {
+      if (r && r.ok === false) toast(what === "remove" ? "This model could not be removed. If it is answering right now, wait until it is done." : "That did not start. Please try again.");
+      paint.key = ""; paint();   // always draw again: a pressed button must never stay grey
+    }, function () { paint.key = ""; paint(); }); }
+    function dlRow(title, small, id, dl, get) {
+      if (dl && dl.running) row(title, dl.pct + "% downloaded", "Stop", false, function () { act("stop", id); }, dl.pct);
+      else row(title, dl && dl.error ? dl.error : small, dl && dl.error ? "Try again" : "Get", false, get);
+    }
+    function bestRow(b) { // one click: the best model for this PC
+      if (!b || (found && !(b.dl && b.dl.running))) return;
+      if (b.dl && b.dl.running) {
+        watchSetup();
+        row("Setting up " + b.label, b.dl.starting ? "Starting it for the first time" : b.dl.pct + "% downloaded. You can close Settings, but keep Atlas open.", "Stop", false, function () { act("stop", "setup"); }, b.dl.pct);
+      } else if (b.have) row("Best for this PC: " + b.label, "Already here and ready", "Use", false, function () { useLocal(b.id, b.label).then(function () { paint.key = ""; paint(); }); });
+      else row("Set up the best model for this PC", b.dl && b.dl.error ? b.dl.error : b.label + " · " + gb(b.size) + (b.slow ? " · answers will be slow without a graphics card" : " · Atlas does everything for you"),
+        b.dl && b.dl.error ? "Try again" : "Set up", false, function () { act("setup").then(watchSetup); }, null, true);
+    }
+    function addFile() {
+      api.engine_add().catch(function () { return { error: "Could not add this file. Please try again." }; }).then(function (r) {
+        if (r && r.error) toast(r.error); else if (r && r.name) toast(r.name + " is added.");
+        paint.key = ""; paint();
+      });
+    }
+    function search() {
+      clearTimeout(typed);
+      var v = inp.value.trim(), n = ++asked;
+      if (!v) { found = null; paint(); return; }
+      go.disabled = true; go.textContent = "Searching";
+      window.atlasModels.search(v).catch(function () { return { rows: [], error: "The search did not work. Please try again." }; }).then(function (r) {
+        go.disabled = false; go.textContent = "Search";
+        if (n !== asked) return;
+        found = r || { rows: [] }; paint();
+      });
+    }
+    form.addEventListener("submit", function (ev) { ev.preventDefault(); if (!go.disabled) search(); });
+    var typed = 0;
+    inp.addEventListener("input", function () { clearTimeout(typed); var v = inp.value.trim(); if (!v && found) search(); else if (v.length > 1) typed = setTimeout(function () { go.disabled = false; search(); }, 450); });
+    var sw = sec.querySelector("#setUnc");
+    function paintSw() { sw.setAttribute("aria-checked", settings.uncensored ? "true" : "false"); }
+    sw.addEventListener("click", function () { settings.uncensored = !settings.uncensored; saveSettings(); paintSw(); if (found) search(); }); paintSw();
+    function paint() {
+      clearTimeout(timer);
+      if (!document.contains(sec)) return;
+      api.engine_state().then(function (s) {
+        if (!s || !s.models) return;
+        sec.hidden = false;
+        var pc = s.pc || "this PC"; FIT = fitWords(pc);
+        note.textContent = s.pc ? (s.away ? pc + " does not answer. It must be on, and on the same Wi-Fi." : "Models download to " + pc + " and run on its " + (s.card || "graphics card").replace("NVIDIA GeForce ", "") + ". Free and private.") : (s.card ? "Runs on your " + s.card.replace("NVIDIA GeForce ", "") + "." : "Runs on your processor, so small models work best.") +
+          " Free, private, and works without internet.";
+        var key = JSON.stringify([s, found]), names = s.models.map(function (m) { return m.name; }).join();
+        if (key !== paint.key) {
+          paint.key = key; box.textContent = "";
+          var b = s.best, setting = !!(b && b.dl && b.dl.running);
+          bestRow(b);
+          if (!s.ready && !setting && (s.models.length || s.base_dl)) dlRow("Files to run models", "Needed once, small", "engine-vulkan", s.base_dl, function () { act("base"); });
+          s.models.forEach(function (m) {
+            var on = s.loaded === m.name, where = { card: "running now", both: "running now, partly on the processor (it is bigger than your card)", cpu: "running now on the processor (slow)" }[s.where];
+            row(m.label || m.name.split("/").pop().replace(/:latest$/, ""), gb(m.size) + (m.linked ? " · your own file" : "") + (on ? " · " + where : ""), m.own ? "Delete" : m.linked ? "Remove" : "", m.own, function () {
+              if (m.linked) { act("remove", m.name); return; }   // only off the list: the file stays
+              askConfirm({ title: "Delete this model?", text: "It frees " + gb(m.size) + ". You can download it again later.", ok: "Delete", danger: true })
+                .then(function (yes) { paint.key = ""; if (yes) act("remove", m.name); else paint(); });
+            });
+          });
+          if (s.nvidia && s.ready && !s.cuda && !setting) dlRow("Faster files for your NVIDIA card", s.cuda_mb + " MB, optional", "engine-cuda", s.cuda_dl, function () { act("faster"); });
+          var dls = {}; (s.found || []).forEach(function (m) { dls[m.id] = m.dl; });
+          var shown = {}; (found ? found.rows : []).forEach(function (m) { shown[m.id] = 1; });
+          (s.found || []).forEach(function (m) { if (!shown[m.id]) dlRow(m.label, gb(m.size), m.id, m.dl, function () { act("get", m.id, m.label); }); });
+          if (found) {
+            var h = document.createElement("p"); h.className = "lm-h"; h.textContent = found.error || "From Hugging Face"; box.appendChild(h);
+            found.rows.forEach(function (m) {
+              var got = (s.have || []).indexOf(m.id) >= 0, small = "by " + m.maker + " · " + gb(m.size) + " · " + (got ? "on " + pc : FIT[m.fit] + (m.fit === "good" && m.size < 3.5e9 ? " · small, for simple questions" : ""));
+              if (got || ((m.fit === "no" || m.fit === "new") && !dls[m.id])) row(m.label, small);
+              else dlRow(m.label, small, m.id, dls[m.id], function () { act("get", m.id, m.label); });
+            });
+          }
+          s.more.filter(function (m) { return !found || (m.dl && m.dl.running); }).filter(function (m) { return (m.fit !== "no" || m.dl) && !(b && b.id === m.id && !m.dl); }).forEach(function (m) {
+            dlRow(m.label, m.note + " · " + gb(m.size) + (m.fit === "slow" ? " · slow on " + pc : ""), m.id, m.dl, function () { act("get", m.id, m.label); });
+          });
+          if (!found && api.engine_add && !s.pc) row("Add a model file", "A .gguf file you already have. It stays where it is.", "Choose", false, addFile);
+          if (had && had !== names ) loadModels();
+          had = names || "-";
+        }
+        var busy = (s.cuda_dl && s.cuda_dl.running) || (s.base_dl && s.base_dl.running) || (s.best && s.best.dl && s.best.dl.running) || s.more.concat(s.found || []).some(function (m) { return m.dl && m.dl.running; });
+        timer = setTimeout(paint, busy ? 1000 : 4000);
+      }).catch(noop);
+    }
+    paint();
+  }
   function paintUsage(box, u) { // Settings > Usage: free work on this PC vs Claude
     if (!box) return;
     box.textContent = "";
@@ -5251,6 +7255,7 @@
         '<div class="set-row"><div class="t"><b>Read answers aloud</b><small>Atlas speaks every new answer. The speaker button on an answer works any time.</small></div><button type="button" class="sw" id="setSpeak" role="switch" aria-label="Read answers aloud"></button></div>' +
         '<div class="set-row"><div class="t"><b>Notify me when Atlas finishes</b><small>A Windows notification when a task is done while Atlas is in the background. Click it to open the chat.</small></div><button type="button" class="sw" id="setNotify" role="switch" aria-label="Notify me when Atlas finishes"></button></div>' +
         '<div class="set-row"><div class="t"><b>Start Atlas in mode</b><small>The mode that is picked when Atlas opens.</small></div><select class="set-select" id="setMode" aria-label="Start mode"></select></div></section>' +
+      '<section class="set-sec" id="setLocal" hidden><h4>Local models</h4><p class="mem-note"></p><form class="mem-add"><input type="text" maxlength="200" placeholder="Find a model, e.g. mistral" aria-label="Find a model on Hugging Face"><button type="submit" class="set-btn">Search</button></form><div class="lm-list"></div><div class="set-row"><div class="t"><b>Show uncensored models</b><small>Models changed by others so they refuse less. Off: they are left out of the search.</small></div><button type="button" class="sw" id="setUnc" role="switch" aria-label="Show uncensored models"></button></div></section>' +
       '<section class="set-sec"><h4>Memory</h4><p class="mem-note">What Atlas remembers about you in every chat. Tell Atlas “remember …” or add it here.</p>' +
         '<div class="mem-list" id="setMem"></div>' +
         '<form class="mem-add" id="setMemForm"><input type="text" id="setMemIn" maxlength="300" placeholder="e.g. I like short answers" aria-label="Add a memory"><button type="submit" class="set-btn">Add</button></form>' +
@@ -5279,6 +7284,7 @@
     var q = function (id) { return card.querySelector("#" + id); };
 
     if (api) api.get_version().then(function (v) { q("setVer").textContent = "v" + v; }).catch(noop);
+    if (api && api.engine_state) localModels(q("setLocal"));
     paintMemory(q("setMem"));
     paintSched(q("setSched"));
     function schPaintForm() { var r = q("schRep").value; q("schDay").hidden = r !== "weekly"; q("schTime").hidden = r === "every"; q("schMin").hidden = r !== "every"; }
@@ -5330,8 +7336,9 @@
     paintTheme();
     var sel = q("setMode");
     MODES.forEach(function (m) { var o = document.createElement("option"); o.value = m.id; o.textContent = m.label; sel.appendChild(o); });
-    sel.value = settings.startMode;
-    sel.addEventListener("change", function () { settings.startMode = sel.value; saveSettings(); });
+    var lastO = document.createElement("option"); lastO.value = ""; lastO.textContent = "Last used"; sel.insertBefore(lastO, sel.firstChild);
+    sel.value = settings.startWith || ""; if (sel.selectedIndex < 0) sel.value = "";
+    sel.addEventListener("change", function () { settings.startWith = sel.value; saveSettings(); });
 
     q("setExport").addEventListener("click", function () {
       if (!api || !currentId) { toast("Open a chat first."); return; }
@@ -5346,8 +7353,9 @@
         .then(function (yes) {
           if (!yes) return;
           return api.delete_all_sessions().then(function () {
+            queue.slice().forEach(function (q) { chatGone(q.sid); }); Object.keys(workStore).forEach(chatGone);
             currentId = null; messagesEl.textContent = "";
-            return refreshSessions().then(newChat);
+            return refreshSessions().then(function () { return newChat(); });
           }).then(function () { toast("All chats deleted."); });
         }).catch(function () { toast("Could not delete the chats."); });
     });
@@ -5375,7 +7383,7 @@
   }
   $("settingsBtn").addEventListener("click", openSettings);
   buildPills();
-  MODES.forEach(function (m) { if (m.id === settings.startMode && m.id !== mode) setMode(m); });
+  MODES.forEach(function (m) { if (m.id === (settings.startWith || "atlas") && m.id !== mode) setMode(m); });
 
   /* ---------- loading screen: Hermes particle loader + "Connecting…", hidden after about 2.4 s (300 ms fade) ---------- */
   (function () {
@@ -5438,8 +7446,17 @@
   $("railTheme").addEventListener("click", function () { setTheme(isLight() ? "dark" : "light"); });
 
   // rail buttons forward to the real controls
+  // on the Agents page the Chats button takes you back to your chat (instead of only showing/hiding the list)
+  $("railChat").addEventListener("click", function (e) {
+    if (window.atlasAgents && window.atlasAgents.isOpen && window.atlasAgents.isOpen()) {
+      e.stopImmediatePropagation(); window.atlasAgents.close();
+      if (body.classList.contains("sb-hidden")) $("sbToggle").click();
+    }
+  }, true);
   forward("railChat", "sbToggle");
   forward("railNew", "newChat");
+  $("railAgents").addEventListener("click", function () { if (window.atlasAgents) window.atlasAgents.toggle(); });
+  if ($("railConn")) $("railConn").addEventListener("click", function () { if (window.atlasConnections) window.atlasConnections.toggle(); });
   forward("railSettings", "settingsBtn");
   $("railLogo").addEventListener("mousedown", function (e) {
     var b = document.querySelector("#sidebar .brand");
@@ -5517,6 +7534,89 @@
   var FAV_KEY = "auraFavs", provFilter = "";
   function getFavs() { try { return JSON.parse(localStorage.getItem(FAV_KEY) || "[]") || []; } catch (e) { return []; } }
   function setFavs(list) { try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ } }
+  /* ---- any model: what you type is also looked up on Hugging Face, each with a Get button ---- */
+  var more = document.createElement("div"); more.className = "mode-get"; more.hidden = true;
+  function mPc() { return (mState && mState.pc) || "this PC"; }   // the PC that runs the models (the wife's Atlas uses another one)
+  function MF(fit) { var t = { good: "runs well on ", slow: "works, but slow on ", no: "too big for " }[fit]; return t ? t + mPc() : "needs a newer Atlas"; }
+  var mq = "", mState = null, mRows = null, mNext = 0, mErr = "", mHid = 0, mBusy = false, mSeq = 0, mTimer = 0, mPoll = 0, mPainted = "";
+  function M() { return window.atlasModels && window.atlasModels.on() ? window.atlasModels : null; }
+  function moreFits() { return (!provFilter || provFilter === "Local") && !kindFilter; }
+  function moreLook(add) {   // ask for the first results, or the next ones
+    var n = ++mSeq, q = mq; mBusy = true; morePaint();
+    M().search(q, add ? mNext : 0).catch(function () { return { rows: [], error: "The search did not work. Please try again." }; }).then(function (r) {
+      if (n !== mSeq) return;
+      r = r || {}; mBusy = false; mErr = r.error || ""; mNext = r.next || 0; mHid = r.hidden || 0;
+      var seen = {}; if (add) (mRows || []).forEach(function (x) { seen[x.id] = 1; });
+      mRows = (add ? mRows || [] : []).concat((r.rows || []).filter(function (x) { return !seen[x.id]; }));
+      morePaint();
+    });
+  }
+  function moreTyped() {
+    var q = search ? search.value.trim() : "";
+    if (q !== mq) {
+      mq = q; mSeq++; clearTimeout(mTimer); mRows = null; mNext = 0; mErr = ""; mBusy = false;
+      if (q.length > 1 && M() && mState) { mBusy = true; mTimer = setTimeout(function () { moreLook(false); }, 450); }
+    }
+    morePaint();
+  }
+  var mGone = "";
+  function moreAgain() { mPainted = ""; moreTick(); }   // after a press: draw again, whatever came back
+  function moreTick() {   // keeps the progress moving while the menu is open
+    clearTimeout(mPoll); if (!M()) return;
+    M().state().then(function (s) {
+      var first = !mState; mState = s && s.models ? s : null;
+      if (first && mState && search) { search.placeholder = "Search any model"; if (mq.length > 1 && !mRows && !mBusy) moreLook(false); }
+      morePaint();
+      if (mState && isOpen()) { // a model that was deleted somewhere else leaves the menu
+        var here = {}; mState.models.forEach(function (m) { here["ol:" + m.name] = 1; });
+        var gone = Array.prototype.filter.call(menu.querySelectorAll('.mode-item[data-id^="ol:"]'), function (it) { return !here[it.dataset.id]; }).map(function (it) { return it.dataset.id; }).join();
+        if (gone && gone !== mGone) M().reload(); mGone = gone;
+      }
+      var run = mState && mState.more.concat(mState.found || []).some(function (m) { return m.dl && m.dl.running; });
+      if (isOpen()) mPoll = setTimeout(moreTick, run ? 1000 : 5000);
+    }).catch(function () { /* no engine on this copy */ });
+  }
+  function morePaint() {
+    var s = mState, show = !!s && moreFits(), none = menu.querySelector(".mode-none"), own = items().length;
+    more.hidden = !show; more.classList.toggle("alone", !own); if (none) none.hidden = own > 0 || (show && !!mq);
+    if (!show) return;
+    var dls = {}, had = {}, rows = [], title;
+    s.more.concat(s.found || []).forEach(function (m) { dls[m.id] = m.dl; }); (s.have || []).forEach(function (k) { had[k] = 1; });
+    if (mq.length > 1) { title = "Not on " + mPc() + " yet"; rows = (mRows || []).filter(function (m) { return !had[m.id]; }); }
+    else {
+      title = "Get more, free";
+      rows = (s.found || []).filter(function (m) { return !had[m.id]; }).concat(s.more.filter(function (m) { return m.dl || m.fit === "good"; }).reverse());
+    }
+    if (s.away) { title = "Local models"; rows = []; }
+    var key = JSON.stringify([s.away, title, rows, dls, mBusy, mErr, mNext, mHid, mq.length > 1]); if (key === mPainted && more.children.length) return; mPainted = key;
+    var focused = more.contains(document.activeElement) ? document.activeElement.dataset.key : "";
+    more.textContent = "";
+    function el(tag, cls, text) { var e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; }
+    function btn(cls, text, label, id, fn) { var b = el("button", cls, text); b.type = "button"; b.dataset.key = id; b.setAttribute("aria-label", label); b.addEventListener("click", function (e) { e.stopPropagation(); fn(b); }); return b; }
+    if (s.away || rows.length || mBusy || mErr || mq.length > 1) more.appendChild(el("div", "mg-title", title));
+    if (s.away) { more.appendChild(el("div", "mg-note", mPc() + " does not answer. It must be on, and on the same Wi-Fi.")); return; }
+    rows.forEach(function (m) {
+      var d = dls[m.id], on = d && d.running, no = (m.fit === "no" || m.fit === "new") && !d;
+      var r = el("div", "mg-row" + (no ? " no" : "")), t = el("div", "mg-main"), b = el("b", "", m.label), sm = el("small", "");
+      if (window.atlasLogo) r.appendChild(window.atlasLogo("hf:" + m.label, m.label));
+      if (on) sm.textContent = "Downloading, " + d.pct + "%. Keep Atlas open.";
+      else if (d && d.error) sm.textContent = d.error;
+      else { sm.textContent = (m.size / 1e9).toFixed(1) + " GB" + (m.fit ? " · " : ""); if (m.fit) sm.appendChild(el("span", "mg-" + m.fit, MF(m.fit))); }
+      b.title = m.label + (m.maker ? " by " + m.maker : ""); t.appendChild(b); t.appendChild(sm);
+      r.appendChild(t);
+      if (on) r.appendChild(window.atlasDl(btn("mg-btn stop", "", "Stop downloading " + m.label, m.id, function (x) { x.disabled = true; M().stop(m.id).then(moreAgain, moreAgain); }), "Stop", d.pct));
+      else if (!no) r.appendChild(window.atlasDl(btn("mg-btn", "", (d && d.error ? "Try again " : "Get ") + m.label, m.id, function (x) { x.disabled = true; M().get(m.id, m.label).then(moreAgain, moreAgain); }), d && d.error ? "Try again" : "Get"));
+      more.appendChild(r);
+    });
+    if (mq.length > 1) {
+      if (mBusy) more.appendChild(el("div", "mg-note", "Searching Hugging Face..."));
+      else if (mErr) more.appendChild(el("div", "mg-note", mErr));
+      else if (!rows.length && !mNext) more.appendChild(el("div", "mg-note", "Nothing more found."));
+      if (!mBusy && mNext) more.appendChild(btn("mg-more", "Show more", "Show more models", "more", function () { moreLook(true); }));
+      if (!mBusy && mHid) more.appendChild(el("div", "mg-note", "Uncensored models are hidden. You can show them in Settings > Local models."));
+    }
+    if (focused) { var f = more.querySelector('[data-key="' + (window.CSS && CSS.escape ? CSS.escape(focused) : focused) + '"]'); if (f) f.focus(); else if (search) search.focus(); }
+  }
   var kindFilter = "";
   var KINDS = [["", "All models"], ["fav", "★ Favorites"], ["vision", "Vision"], ["think", "Reasoning"]];
   function kindHit(el, k) {
@@ -5546,6 +7646,8 @@
     if (none) none.hidden = shown > 0;
     Array.prototype.forEach.call(menu.querySelectorAll(".mode-group"), function (g) { g.classList.toggle("first", !g.hidden && !firstSeen); if (!g.hidden) firstSeen = true; });
     paintCtl();
+    menu.style.minHeight = q && isOpen() ? Math.min(menu.offsetHeight, 460) + "px" : "";   // the search box stays where it is while the list changes
+    moreTyped();
     kb = -1; items().forEach(function (it) { it.classList.remove("kb"); });
   }
   function buildMenu() {
@@ -5556,7 +7658,7 @@
     if (all.length > 8) {
       var row = document.createElement("div"); row.className = "mode-toprow";
       search = document.createElement("input");
-      search.type = "search"; search.className = "mode-search"; search.placeholder = "Search models";
+      search.type = "search"; search.className = "mode-search"; search.placeholder = mState ? "Search any model" : "Search models";
       search.setAttribute("aria-label", "Search models"); search.autocomplete = "off"; search.spellcheck = false;
       search.addEventListener("input", filterMenu);
       row.appendChild(search);
@@ -5591,7 +7693,7 @@
       var it = document.createElement("button");
       it.type = "button"; it.className = "mode-item"; it.setAttribute("role", "menuitemradio"); it.tabIndex = -1;
       it.dataset.id = p.dataset.id; it.dataset.prov = p.dataset.prov || ""; it.dataset.fav = isFav ? "1" : ""; it.dataset.think = p.dataset.think || "";
-      var b = document.createElement("b"); b.textContent = p.textContent;
+      var b = document.createElement("b"); b.textContent = p.textContent; if (window.atlasLogo) b.prepend(window.atlasLogo(p.dataset.id, p.textContent));
       var s = document.createElement("small"); s.textContent = DESC[p.dataset.id] || p.title || "";
       it.dataset.search = (p.textContent + " " + s.textContent + " " + (p.dataset.group || "") + " " + (p.dataset.prov || "") + " " + (p.dataset.meta || "")).toLowerCase();
       if (p.dataset.compact) { it.classList.add("compact"); }
@@ -5636,14 +7738,18 @@
     none.innerHTML = '<span>No model matches.</span>';
     var clr = document.createElement("button"); clr.type = "button"; clr.className = "mode-clear"; clr.textContent = "Clear search and filters"; clr.tabIndex = -1;
     clr.addEventListener("click", function () { provFilter = ""; kindFilter = ""; if (search) { search.value = ""; search.focus(); } filterMenu(); });
-    none.appendChild(clr); menu.appendChild(none);
+    none.appendChild(clr); menu.appendChild(none); menu.appendChild(more);
     syncMode();
     filterMenu();
   }
   function syncMode() {
     var act = pills.querySelector(".pill.active"), fullName = act ? (act.dataset.full || act.textContent) : "";
+    if (act && window.atlasLogo && (!modeBtn.querySelector(".mlogo") || modeBtn.dataset.logoFor !== act.dataset.id)) {
+      var old = modeBtn.querySelector(".mlogo"); if (old) old.remove();
+      modeBtn.prepend(window.atlasLogo(act.dataset.id, act.textContent)); modeBtn.dataset.logoFor = act.dataset.id;
+    }
     if (act && modeLabel.textContent !== fullName) { modeLabel.textContent = fullName; modeBtn.title = "Model: " + fullName; } // title = full name if the label is cut
-    items().forEach(function (it) { it.setAttribute("aria-checked", act && it.dataset.id === act.dataset.id ? "true" : "false"); });
+    Array.prototype.forEach.call(menu.querySelectorAll(".mode-item"), function (it) { it.setAttribute("aria-checked", act && it.dataset.id === act.dataset.id ? "true" : "false"); });   // also the rows a search hides, or the old model keeps its tick
   }
   function setKb(i, focus) {
     var list = items(); if (!list.length) return;
@@ -5662,13 +7768,14 @@
     void menu.offsetWidth; menu.classList.add("in"); // fade/slide in
     (function fitMenu() { // never let the list run above the top of the window: measure it as it will rest, shorten if needed
       menu.style.transition = "none"; menu.style.transform = "none"; menu.style.left = "";
-      var r0 = menu.getBoundingClientRect(), over = 10 - r0.top, side = r0.right - (window.innerWidth - 10);
+      var r0 = menu.getBoundingClientRect(), over = 48 - r0.top, side = r0.right - (window.innerWidth - 10);
       if (side > 0) menu.style.left = -Math.min(side, Math.max(0, r0.left - 10)) + "px"; // narrow window: slide left instead of running off the edge
       menu.style.transform = ""; void menu.offsetWidth; menu.style.transition = "";
       if (over > 0) menu.style.maxHeight = Math.max(160, menu.offsetHeight - over) + "px";
     })();
     var list = items(), cur = list.findIndex(function (it) { return it.getAttribute("aria-checked") === "true"; });
     setKb(cur < 0 ? 0 : cur, true);
+    moreTick();
   }
   function closeMenu(refocus) {
     if (!isOpen()) return;
@@ -5685,8 +7792,9 @@
   });
   menu.addEventListener("keydown", function (e) {
     var list = items();
+    if (more.contains(e.target) && (e.key === "Enter" || e.key === " " || e.key === "Tab")) return;   // the Get buttons work like normal buttons
     if (search && e.target === search) {   // typing in the search box: only arrows, Enter and Esc act on the list
-      if (e.key === "ArrowDown") { e.preventDefault(); setKb(0, true); }
+      if (e.key === "ArrowDown") { e.preventDefault(); var g0 = more.querySelector("button"); if (list.length) setKb(0, true); else if (g0) g0.focus(); }
       else if (e.key === "Enter") { e.preventDefault(); if (list[0]) list[0].click(); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (search.value) { search.value = ""; filterMenu(); } else closeMenu(true); }
       return;
@@ -5705,7 +7813,9 @@
   }, true);
   // pills are built by the app at startup and their "active" class changes with every mode switch (also by Settings)
   new MutationObserver(function (recs) {
-    if (recs.some(function (r) { return r.type === "childList"; })) buildMenu(); else syncMode();
+    if (!recs.some(function (r) { return r.type === "childList"; })) { syncMode(); return; }
+    var typing = search && isOpen() ? search.value : "", had = search && document.activeElement === search;   // a new model came in while you were searching
+    buildMenu(); if (typing && search) { search.value = typing; filterMenu(); } if (had && search) search.focus();
   }).observe(pills, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
   if (pills.children.length) buildMenu();
 })();

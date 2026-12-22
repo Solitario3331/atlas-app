@@ -1,23 +1,23 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Install Aura
-echo ==== Install Aura (run this once) ====
+title Install Atlas
+echo ==== Install Atlas (run this once) ====
 echo.
 set WHERE=1
-set LOOK=1
+set LOOK=2
 if defined AURA_WHERE goto presetanswers
 echo Where should the free helper (Qwen) run?
 echo   1 = on Amar's PC over the home network (this PC has no big graphics card)
-echo   2 = on this PC (needs Ollama and a big graphics card)
+echo   2 = on this PC (you pick a model that fits in Settings)
 set WHERE=1
 set /p WHERE=Type 1 or 2 and press Enter [1]:
 echo.
 echo Which look do you want?
 echo   1 = Cyberpunk
 echo   2 = Professional
-set LOOK=1
-set /p LOOK=Type 1 or 2 and press Enter [1]:
+set LOOK=2
+set /p LOOK=Type 1 or 2 and press Enter [2]:
 echo.
 goto answersdone
 :presetanswers
@@ -40,10 +40,10 @@ if errorlevel 1 (
 echo OK
 
 echo.
-echo STEP 2 of 5: Aura's parts
+echo STEP 2 of 5: Atlas's parts
 if not exist .venv\Scripts\python.exe python -m venv .venv
 if not exist .venv\Scripts\python.exe (
-  echo Could not set up Python for Aura. Restart the PC and run install.bat again.
+  echo Could not set up Python for Atlas. Restart the PC and run install.bat again.
   pause
   exit /b
 )
@@ -59,7 +59,7 @@ echo.
 echo STEP 3 of 5: Desktop icon and look
 if "%LOOK%"=="2" (> theme.txt echo hermes) else (if exist theme.txt del theme.txt)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0make_shortcut.ps1"
-if errorlevel 1 (echo Could not make the icon.) else (echo Aura icon is on your desktop.)
+if errorlevel 1 (echo Could not make the icon.) else (echo Atlas icon is on your desktop.)
 
 echo.
 echo STEP 4 of 5: The free helper (Qwen)
@@ -96,26 +96,7 @@ goto claude
 
 :local
 if exist ollama_url.txt del ollama_url.txt
-set /p MODEL=<model.txt
-where ollama >nul 2>&1
-if errorlevel 1 (
-  echo Ollama was not found. Install it from https://ollama.com and run install.bat again.
-  pause
-  exit /b
-)
-curl.exe -s -m 5 http://localhost:11434/api/tags >nul 2>&1
-if errorlevel 1 (
-  echo Starting Ollama...
-  start "" /min ollama serve
-  timeout /t 6 /nobreak >nul
-)
-ollama list | findstr /i /c:"%MODEL%" >nul 2>&1
-if errorlevel 1 (
-  echo Downloading %MODEL% - about 17 GB, this can take a while...
-  ollama pull %MODEL%
-) else (
-  echo %MODEL% is already installed.
-)
+echo Atlas runs models by itself. Pick one that fits this PC in Atlas: Settings, Local models.
 
 :claude
 echo.
@@ -137,5 +118,5 @@ echo A Claude window opens now. Sign in with YOUR Claude account, then type /exi
 start "Claude sign-in" /wait cmd /c claude
 
 echo.
-echo ==== Done. Open "Aura" from your desktop. ====
+echo ==== Done. Open "Atlas" from your desktop. ====
 pause

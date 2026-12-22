@@ -30,12 +30,23 @@ if getattr(sys, "frozen", False):
     ROOT = Path(sys.executable).parent
 else:
     ROOT = Path(__file__).resolve().parent.parent
+TUNER = os.environ.get("ATLAS_TUNER") == "1" or "--tuner" in sys.argv[1:] or ROOT.name == "atlas-tuner"   # the separate "Atlas Tuner" copy (tuner.bat): Claude tunes the real Atlas from here
+WORK_DIR = Path(os.environ.get("ATLAS_WORK_DIR") or ROOT)   # where Claude works (for the tuner: the real Atlas folder)
+if TUNER and not os.environ.get("ATLAS_WORK_DIR"):   # opened without tuner.bat (taskbar, restart): it left the folder here
+    try:
+        _wd = Path((ROOT / "work_dir.txt").read_text(encoding="utf-8-sig").strip())
+        if _wd.is_absolute() and _wd.is_dir():
+            WORK_DIR = _wd
+    except OSError:
+        pass
 
 sys.path.insert(0, str(ROOT / "src"))
 
 import chat_store
 import live_state
 import no_window
+import engine as local_engine
+import remote_engine
 import ollama_addr
 import updater
 from aura_events import Translator
@@ -43,6 +54,8 @@ from aura_mask import mask_names, mask_self
 import or_gateway
 import or_http
 import or_models
+import agents_cat
+import agents_user
 from chat_context import build_context, strip_tag
 from frame_policy import can_embed
 from site_finder import newest_html
@@ -53,6 +66,7 @@ import chat_md
 import docx_lite
 import prompt_templates
 import usage_meter
+import atlas_facts
 import memory_store
 import schedule_logic
 import schedule_store
@@ -73,10 +87,10 @@ CTL_FILE = ROOT / "logs" / "aura_ctl.json"
 RESTART_READY = ROOT / "logs" / "aura_restart_ready.txt"   # the new Atlas writes this once it has started fine
 RESTART_WAIT_SECONDS = 45               # how long the old Atlas waits for the new one before giving up
 
-AURA_MODEL = "claude-sonnet-5-5"        # Atlas mode: Sonnet + the local helper (streaming chat)
+AURA_MODEL = "claude-sonnet-5-6"        # Atlas mode: Sonnet + the local helper (streaming chat)
 QUICK_MODEL = "claude-haiku-5-5"        # Quick mode: Haiku + the local helper (streaming chat, never thinks)
-HELPER_MODEL = "claude-sonnet-5-5"      # old one-shot Quick fallback (kept for the job path)
-POLISH_MODEL = "claude-opus-5-5"        # Polish mode
+HELPER_MODEL = "claude-sonnet-5-6"      # old one-shot Quick fallback (kept for the job path)
+POLISH_MODEL = "claude-opus-5-6"        # Polish mode
 THINK_LEVELS = ("low", "medium", "high", "max")   # Claude effort levels (the Effort switch in the page)
 _THINK = {"level": "medium", "on": True}            # the Thinking switch in the page (saved by the page, sent on start)
 
@@ -84,13 +98,6 @@ MODES = ("atlas", "claude", "qwen", "auto", "polish", "opus")
 OR_KEY_FILE = ROOT / "openrouter_key.txt"          # your OpenRouter key (one line, never shown, never shipped)
 OR_LIVE_FLAG = ROOT / "openrouter_live.txt"        # while building only free models run; this file switches paid ones on
 OR_CACHE = ROOT / "logs" / "or_models.json"
-OR_SYSTEM = ("You are an AI model being used inside Atlas, a desktop app. You cannot create files or run anything yourself. "
-             "When the user asks for a website or web page, reply with ONE complete, self-contained HTML file (inline CSS and JavaScript, "
-             "no external files) inside a single ```html code block. Atlas saves that page and "
-             "opens it in the preview by itself, so never explain how to save or open it.")
-OL_SYSTEM = ("When the user asks for a website or web page, reply with ONE complete, self-contained HTML file (inline CSS and JavaScript, "
-             "no external files) inside a single ```html code block. Atlas saves that page and opens it in its preview panel by itself. "
-             "To show a page you already wrote again (the user says preview it, open it, show it), use the open_preview tool; do not write it again.")
 _HTML_BLOCK = re.compile(r"```html\s*\n(.*?)```", re.S | re.I)
 CLAUDE_MODE_MODELS = {m["id"]: m["model"] for m in or_models.CLAUDE_MODELS}   # mode -> Claude model (streaming chats)
 IDLE_STOP_SECONDS = 20 * 60             # stop a chat's background process after 20 idle minutes
@@ -311,8 +318,10 @@ def _friendly(text: str) -> str:
         return NOT_SIGNED_IN
     if short and "ollama" in low and "not found" in low and "model" in low:
         _log("local model missing: " + text[-500:])
-        return ("Atlas's local helper is reachable, but its brain (model) is not installed there yet. "
-                "Run install.bat again, or ask the person who set up Atlas.")
+        return "That model is not on this PC. You can get models in Settings, under Local models."
+    if short and "this model could not start on this pc" in low:
+        _log("local model did not start: " + text[-500:])
+        return "This model could not start on this PC. It may be too big for it. Try a smaller one in Settings, under Local models."
     if short and "ollama took too long" in low:
         _log("local helper slow: " + text[-500:])
         return "Atlas's local helper is very busy right now. Please try again in a few minutes."
@@ -322,7 +331,7 @@ def _friendly(text: str) -> str:
     if "11434" in low or ("ollama" in low and ("connect" in low or "refused" in low or "not found" in low)):
         _log("local helper unreachable: " + text[-500:])
         if ollama_addr.is_this_pc(ollama_addr.read_address(ROOT)):
-            return "Atlas's local helper is not running on this PC. Start Ollama (or restart the PC), then try again."
+            return "Atlas's local helper is not running on this PC. Restart Atlas, then try again."
         return "Can't reach Amar's PC (the one with the big graphics card). Is it on? Then try again."
     if "traceback (most recent call last)" in low:
         _log("traceback: " + text[-3000:])
@@ -355,6 +364,7 @@ def _hidden() -> dict:
     return no_window.hidden()
 
 
+AGENT_PY = ROOT / "agent.py"             # runs every local and OpenRouter model (tools for Atlas and the PC)
 CHILD_PY = no_window.child_python()     # python.exe, never pythonw.exe: pythonw's own children would flash windows
 
 
@@ -370,6 +380,8 @@ _STORE = threading.RLock()
 
 def _store_add(sid, role, text) -> None:
     with _STORE:
+        if role == "user" and chat_store.ensure_session(CHATS_DIR, sid):   # you write in a chat = it must exist
+            _log("chat %s was gone (cleaned up while empty): made again" % sid)
         chat_store.add_message(CHATS_DIR, sid, role, text)
 
 
@@ -397,13 +409,112 @@ def _side_file(sid, ext: str) -> Path:
     return CHATS_DIR / (str(sid) + ext)
 
 
+def _agents_file() -> Path:
+    return CHATS_DIR / "_agents.json"   # the user's own agents (built-in ones live in src/agents_cat.py)
+
+
+def _user_agents() -> list:
+    out = []
+    for a in agents_user.load(_agents_file()):
+        a = dict(a, builtin=False, category="mine")
+        a.setdefault("starters", [])
+        out.append(a)
+    return out
+
+
+def _agent_prefs() -> dict:
+    """Your changes to built-in agents (for now: the model), kept in chats/_agent_prefs.json."""
+    try:
+        d = json.loads(_read_text(CHATS_DIR / "_agent_prefs.json") or "{}")
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def _builtin_agents() -> list:
+    prefs = _agent_prefs()
+    out = []
+    for a in agents_cat.all_agents():
+        p = prefs.get(a["id"])
+        if isinstance(p, dict) and isinstance(p.get("model"), str) and p["model"]:
+            a["model"] = p["model"][:80]
+        out.append(a)
+    return out
+
+
+def _agent_get(agent_id):
+    """A built-in or a user-made agent by id, or None."""
+    a = agents_cat.get(agent_id)
+    if a:
+        return next((x for x in _builtin_agents() if x["id"] == a["id"]), a)
+    aid = str(agent_id or "").strip().lower()
+    return next((x for x in _user_agents() if x.get("id") == aid), None) if aid else None
+
+
+def _chat_agent(sid):
+    """The agent this chat belongs to (dict), or None."""
+    try:
+        return _agent_get(_read_text(_side_file(sid, ".agent"))) if str(sid).isalnum() else None
+    except Exception:
+        return None
+
+
+def _fresh_agent_chat(sid) -> bool:
+    """A new chat with an agent that may still be open on screen (nothing typed yet): kept for 12 hours."""
+    try:
+        f = _side_file(sid, ".agent")
+        return f.exists() and time.time() - f.stat().st_mtime < 12 * 3600
+    except OSError:
+        return False
+
+
+# what the chat can draw, told to every model
+BARS_NOTE = ("To compare amounts (folder sizes, prices, scores, times) you can write a fenced block ```bars: first line a short title, then one \"Label | 12 GB\" line each. Atlas draws it as bars.")
+
+
+def _incog_note(sid) -> str:
+    """An incognito chat leaves nothing behind: the model must not save facts from it."""
+    if sid and str(sid).isalnum() and _side_file(str(sid), ".incog").exists():
+        return "\nINCOGNITO CHAT: this chat is private. Do not save anything from it to memory, notes or reminders, unless the user asks for exactly that."
+    return ""
+
+
+def _agent_note(sid) -> str:
+    return agents_cat.prompt_block(_chat_agent(sid))
+
+
 def _valid_pictures(images) -> list:
     return [im for im in (images or []) if isinstance(im, dict) and im.get("data")]
 
 
 def _user_line(text: str, images: list) -> str:
-    """How a user message is stored in the chat history."""
-    return (text or "") + (" [" + str(len(images)) + " picture(s)]" if images else "")
+    """How a user message is stored in the chat history. Pictures keep a small copy (chats/_thumbs) so a reopened chat shows them."""
+    if not images:
+        return text or ""
+    names = []
+    try:
+        from PIL import Image
+        folder = CHATS_DIR / "_thumbs"
+        folder.mkdir(parents=True, exist_ok=True)
+        for im in images[:8]:
+            img = Image.open(io.BytesIO(base64.b64decode(im["data"])))
+            img.thumbnail((720, 720))
+            name = uuid.uuid4().hex[:12] + ".jpg"
+            img.convert("RGB").save(folder / name, "JPEG", quality=82)
+            names.append(name)
+    except Exception as exc:
+        _log("could not keep a picture copy: " + repr(exc))
+    return (text or "") + " [" + str(len(images)) + " picture(s)" + (": " + "|".join(names) if names else "") + "]"
+
+
+def _chat_thumbs(data) -> list:
+    """File names of the picture copies a chat's messages point to."""
+    out = []
+    for m in (data or {}).get("messages") or []:
+        if m.get("role") == "user":
+            hit = re.search(r" \[\d+ picture\(s\): ([0-9a-f.jpg|]+)\]$", str(m.get("text") or ""))
+            out += [n for n in (hit.group(1).split("|") if hit else []) if re.fullmatch(r"[0-9a-f]{12}\.jpg", n)]
+    return out
 
 
 def _save_pictures(images: list, folder: Path) -> list:
@@ -444,7 +555,7 @@ def _local_version() -> str:
 
 
 LOCAL_ONLY = ("update.json", "theme.txt", "ollama_url.txt", "cloud_only.txt", "claude_token.txt")   # per-PC files an update must never overwrite
-DEFAULT_UPDATE = {"repo":"Solitario3331/aura-app", "branch": "main", "token": ""}
+DEFAULT_UPDATE = {"repo":"Solitario3331/atlas-app", "branch": "main", "token": ""}
 
 
 def _update_config() -> dict:
@@ -460,6 +571,8 @@ def _update_config() -> dict:
                     cfg[k] = v.strip()
     except (OSError, ValueError):
         pass
+    if cfg["repo"].lower().endswith("-app-colleague"):   # since 0.1.108 everybody shares one channel; only personal notes stay apart
+        cfg.update(repo=DEFAULT_UPDATE["repo"], branch=DEFAULT_UPDATE["branch"], token="", note="reminder_colleague.json")
     return cfg
 
 
@@ -607,7 +720,7 @@ def _context_tokens(transcript: Path) -> int:
 
 
 def _claude_project_dir() -> Path:
-    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
+    return Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(WORK_DIR))
 
 
 def _memory_note() -> str:
@@ -657,11 +770,12 @@ def run_claude(prompt, model, extra=None, timeout=1800, should_stop=None, effort
             env["AURA_UNDO_PTR"] = str(_undo_ptr(undo_sid))
             undo = ["--settings", UNDO_SETTINGS]
         out, err, code, reason = no_window.run_capture(
-            [exe, "-p", "--model", model, "--permission-mode", "bypassPermissions",
-             "--append-system-prompt", AURA_PERSONA,
+            [exe, "-p", "--model", model, "--permission-mode", "bypassPermissions"]
+            + ([] if any(a in ("--resume", "--session-id") for a in (extra or [])) else ["--no-session-persistence"])   # side questions leave no transcript behind
+            + ["--append-system-prompt", AURA_PERSONA,
              "--disallowedTools", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
             + undo + _effort_args(effort) + (extra or []),
-            timeout, cwd=str(ROOT), env=env, input_text=prompt, should_stop=should_stop)
+            timeout, cwd=str(WORK_DIR), env=env, input_text=prompt, should_stop=should_stop)
         if reason == "stopped":
             return "Stopped."
         if reason == "timeout":
@@ -669,7 +783,7 @@ def run_claude(prompt, model, extra=None, timeout=1800, should_stop=None, effort
             return "Atlas took too long ({} minutes) and stopped. Try a smaller request.".format(int(timeout // 60))
         out = (out or "").strip()
         if out:
-            return _friendly(out)
+            return _friendly(out) if code else mask_self(out)   # a finished answer may talk about errors: never rewrite it
         err = (err or "").strip()
         if err:
             _log("claude -p stderr (exit {}): {}".format(code, err[-3000:]))
@@ -773,6 +887,8 @@ window.addEventListener("unhandledrejection",function(e){send("error",["Uncaught
 def _with_console(body: bytes) -> bytes:
     """Put the console catcher first in the page's <head>, so even early messages reach the Atlas console."""
     m = re.search(rb"<head[^>]*>", body[:4000], re.I)
+    if not m:   # no <head>: after the doctype (anything before it would switch the page to old quirks layout)
+        m = re.match(rb"\s*(?:\xef\xbb\xbf)?\s*<!doctype[^>]*>", body[:4000], re.I)
     at = m.end() if m else 0
     return body[:at] + _CONSOLE_JS + body[at:]
 
@@ -826,10 +942,19 @@ _ANNOT_JS = r'''
     i.pin.style.display = "grid"; i.pin.style.transform = "scale(" + inv + ")"; i.pin.style.transformOrigin = "0 0";
     i.pin.style.left = (x - 11 * inv) + "px"; i.pin.style.top = (y - 11 * inv) + "px";
   }
-  function placeAll() { items.forEach(place); }
+  function placeAll() { items.forEach(place); followSel(); }
   function renumber() { items.forEach(function (i, k) { i.n = k + 1; i.pin.textContent = String(i.n); }); }
   function dropItem(i) { i.pin.remove(); if (i.rb) i.rb.remove(); }
-  function closePop() { if (pop) { pop.remove(); pop = null; parent.postMessage({ aura: "annot-pop", open: false }, "*"); } if (selBox) selBox.style.display = "none"; }
+  var pendSel = null;   // a selection whose note is being written: it follows the page when you scroll
+  function closePop() { pendSel = null; if (pop) { pop.remove(); pop = null; parent.postMessage({ aura: "annot-pop", open: false }, "*"); } if (selBox) selBox.style.display = "none"; }
+  function followSel() {
+    if (!pop || !pendSel || !selBox || selBox.style.display === "none" || !pendSel.el.isConnected) return;
+    var er = pendSel.el.getBoundingClientRect(), nl = er.left + pendSel.dx, nt = er.top + pendSel.dy;
+    var shift = nt - parseFloat(selBox.style.top || "0");
+    if (!shift && nl === parseFloat(selBox.style.left || "0")) return;
+    drawSel(nl, nt, nl + pendSel.w, nt + pendSel.h);
+    pop.style.top = (parseFloat(pop.style.top || "0") + shift) + "px";
+  }
   function openPop(el, existing, x, y, region) {
     if (pop) { pop.remove(); pop = null; }
     parent.postMessage({ aura: "annot-pop", open: true }, "*");   // the bar at the bottom of the preview hides while a note box is open
@@ -904,6 +1029,7 @@ _ANNOT_JS = r'''
     var el = pick(document.elementFromPoint(r.l + r.w / 2, r.t + r.h / 2));
     drawSel(r.l, r.t, r.l + r.w, r.t + r.h);
     openPop(el, null, e.clientX, e.clientY, r);
+    var er0 = el.getBoundingClientRect(); pendSel = { el: el, dx: r.l - er0.left, dy: r.t - er0.top, w: r.w, h: r.h };
   }, true);
   document.addEventListener("click", function (e) {
     if (!on || isOurs(e.target)) return;
@@ -919,6 +1045,21 @@ _ANNOT_JS = r'''
   setInterval(function () { if (items.length) placeAll(); }, 300);
   window.addEventListener("message", function (e) {
     var d = e.data || {};
+    if (d.aura === "annot-show") {   // bring note k into view (for its own picture), then say where it is
+      var it = items[d.k];
+      if (!it || !it.el.isConnected) { parent.postMessage({ aura: "annot-rect", k: d.k, rect: null }, "*"); return; }
+      if (window.__annotY == null) window.__annotY = [window.scrollX, window.scrollY];
+      var r0 = it.el.getBoundingClientRect(), top0 = it.region ? r0.top + it.dy : r0.top, h0 = it.region ? it.region.h : r0.height;
+      if (top0 < 0 || top0 + Math.min(h0, window.innerHeight) > window.innerHeight) window.scrollBy(0, top0 + h0 / 2 - window.innerHeight / 2);
+      setTimeout(function () {
+        placeAll();
+        var r = it.el.getBoundingClientRect();
+        parent.postMessage({ aura: "annot-rect", k: d.k, vw: window.innerWidth, vh: window.innerHeight,
+          rect: it.region ? { x: r.left + it.dx, y: r.top + it.dy, w: it.region.w, h: it.region.h } : { x: r.left, y: r.top, w: r.width, h: r.height } }, "*");
+      }, 260);
+      return;
+    }
+    if (d.aura === "annot-restore") { if (window.__annotY) { window.scrollTo(window.__annotY[0], window.__annotY[1]); window.__annotY = null; } return; }
     if (d.aura === "annot-rects") {   // where each note is on screen right now (for its own cropped screenshot)
       parent.postMessage({ aura: "annot-rects", rects: items.map(function (i) {
         if (!i.el.isConnected) return null;
@@ -944,6 +1085,22 @@ class _QuietServer(http.server.ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         pass
+
+
+def _port_pid(port) -> int:
+    """The process listening on a local port (0 = unknown)."""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, errors="replace", timeout=6,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        out += subprocess.run(["netstat", "-ano", "-p", "TCPv6"], capture_output=True, text=True, errors="replace", timeout=6,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) >= 5 and p[1].endswith(":%d" % int(port)) and p[2] in ("0.0.0.0:0", "[::]:0"):
+                return int(p[-1])
+    except Exception as exc:
+        _log("port lookup failed: " + repr(exc))
+    return 0
 
 
 class _DevProxyHandler(http.server.BaseHTTPRequestHandler):
@@ -992,13 +1149,13 @@ class _DevProxyHandler(http.server.BaseHTTPRequestHandler):
             for k, v in r.headers.items():
                 kl = k.lower()
                 if kl in ("content-length", "transfer-encoding", "connection", "content-encoding", "content-security-policy",
-                          "x-frame-options", "content-security-policy-report-only", "keep-alive"):
+                          "x-frame-options", "content-security-policy-report-only", "keep-alive", "set-cookie"):
                     continue
                 if kl == "location":
                     v = v.replace(self.target, "http://127.0.0.1:%d" % self.server.server_address[1])
-                if kl == "set-cookie":
-                    v = re.sub(r";\s*Domain=[^;]*", "", v, flags=re.I)
                 self.send_header(k, v)
+            for v in r.raw.headers.getlist("Set-Cookie"):   # one header per cookie (requests glues them into one line)
+                self.send_header("Set-Cookie", re.sub(r";\s*Domain=[^;]*", "", v, flags=re.I))
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -1113,6 +1270,19 @@ def _site_pages(folder, max_depth=2, limit=40) -> list:
                 pass
     out.sort(key=lambda r: (r.count("/"), r.rsplit("/", 1)[-1].lower() not in ("index.html", "index.htm"), r.lower()))
     return out[:limit]
+
+
+def _to_recycle_bin(p) -> bool:
+    """Send one file to the Windows Recycle Bin (restorable), without any dialog."""
+    from ctypes import wintypes as w
+
+    class _Op(ctypes.Structure):
+        _fields_ = [("hwnd", w.HWND), ("wFunc", ctypes.c_uint), ("pFrom", w.LPCWSTR), ("pTo", w.LPCWSTR),
+                    ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", w.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", w.LPCWSTR)]
+    op = _Op(None, 3, str(p) + "\0", None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)  # FO_DELETE, ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI
+    ok = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not op.fAnyOperationsAborted
+    return ok and not Path(p).exists()
 
 
 _TAG_RE = re.compile(r"^\[[A-Za-z]+\]\s?")
@@ -1420,6 +1590,7 @@ def _start_control(api_obj):
                 q = urllib.parse.parse_qs(u.query)
                 url = q.get("url", [""])[0].strip()
                 local = q.get("path", [""])[0].strip()
+                who = q.get("chat", [""])[0].strip()   # the chat that asked ("-" = no chat): only that chat remembers the page
                 if u.path == "/media" and secrets.compare_digest(q.get("token", [""])[0], token):
                     act = q.get("action", ["status"])[0]
                     if act in ("status", "play", "pause", "toggle", "mute", "unmute"):
@@ -1436,13 +1607,14 @@ def _start_control(api_obj):
                     code = 200 if _capture_aura_window(shot) else 404
                 elif u.path == "/open" and secrets.compare_digest(q.get("token", [""])[0], token):
                     if url.lower().startswith(("http://", "https://")):
-                        api_obj._queue_open(url)
+                        api_obj._queue_open(url, who)
                         code = 200
                     elif local:
                         code = 404
                         lp = Path(local).resolve()
                         if lp.is_file() and lp.suffix.lower() in (".html", ".htm") and home in lp.parents:
-                            api_obj._queue_open(api_obj._serve_site(str(lp))["url"])
+                            api_obj._queue_open(api_obj._serve_site(str(lp))["url"], who)
+                            _note_opened(lp)
                             code = 200
             except Exception as exc:
                 _log("control door: " + repr(exc))
@@ -1461,6 +1633,33 @@ def _start_control(api_obj):
 # The API the page talks to
 # ---------------------------------------------------------------------------
 UNDO_DIR = ROOT / "logs" / "undo"
+RECENT_OPEN_FILE = ROOT / "logs" / "recent_opened.json"   # local pages shown in the preview from anywhere (Recent previews)
+_RECENT_OPEN_LOCK = threading.Lock()
+
+
+def _note_opened(path) -> None:
+    """Remember a local .html page that was shown in the preview, newest first (max 20)."""
+    try:
+        key = os.path.normcase(str(Path(path).resolve()))
+        with _RECENT_OPEN_LOCK:
+            try:
+                items = json.loads(RECENT_OPEN_FILE.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                items = []
+            items = [it for it in items if isinstance(it, dict) and os.path.normcase(str(it.get("path", ""))) != key]
+            items.insert(0, {"path": str(Path(path).resolve()), "t": time.time()})
+            RECENT_OPEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+            RECENT_OPEN_FILE.write_text(json.dumps(items[:20]), encoding="utf-8")
+    except Exception as exc:
+        _log("note_opened failed: " + repr(exc))
+
+
+def _recent_opened() -> list:
+    try:
+        items = json.loads(RECENT_OPEN_FILE.read_text(encoding="utf-8"))
+        return [it for it in items if isinstance(it, dict) and it.get("path")]
+    except (OSError, ValueError):
+        return []
 USAGE_FILE = ROOT / "logs" / "usage.jsonl"
 MEMORY_FILE = ROOT / "user_memory.json"
 SCHED_FILE = ROOT / "schedules.json"
@@ -1479,16 +1678,35 @@ PLAIN_PERSONA = (
     " ONLY with a short cute line saying they are two lovebirds making something cute together (add a heart).")
 
 
+TUNER_PERSONA = (
+    "You are Claude Opus 5.6, the Atlas tuning assistant, running in the separate 'Atlas Tuner' window. You are exactly the same"
+    " assistant as the user's Atlas tuning terminal: the user tunes the REAL Atlas desktop app (app/app.py, app/web_hermes/*,"
+    " src/, tasks/) in this folder through you. Follow CLAUDE.md and the 'ATLAS TUNING TERMINAL' part of PROGRESS.md exactly"
+    " (backups, node --check, the UI checks, one line in AURA_NOTES.md, short simple replies). Start a new chat by reading"
+    " AURA_NOTES.md and PROGRESS.md. The user can send you pictures (screenshots, Pinterest ideas): look at them closely."
+    " After every finished change restart the REAL Atlas with: powershell -ExecutionPolicy Bypass -File app/backup/restart_aura.ps1"
+    " (it never closes this Tuner window). This Tuner is a frozen copy: your edits reach it only when the user closes and reopens it."
+    " You have full access to this PC (files, commands, apps): act yourself, live, do not tell the user to do steps."
+    " BROWSER: you DO have browsers. The preview panel above shows any page. For the user's own Chrome (logged in, e.g."
+    " Pinterest): start chrome \"<url>\", wait a few seconds, take a screenshot of the screen with PowerShell"
+    " (System.Windows.Forms + CopyFromScreen) into a temp png and read it; scroll or click with do.bat \"control the PC: <task>\"."
+    " Never say there is no browser."
+    " NEVER start building on an idea the user only mentions: show or research first, build only after a clear go."
+    " MEMORY: you share the auto-memory and notes of the tuning terminal. Keep everything we do there: after each finished change add"
+    " one line at line 2 of AURA_NOTES.md, and save lasting user decisions, likes and dislikes as memory files (see your memory"
+    " instructions), so every new chat, here or in the terminal, knows all of it.")
+
+
 def _identity(mode) -> str:
     """Who the model is, for its system prompt (so 'who are you?' gets an honest answer)."""
     names = {m["id"]: m["label"] for m in or_models.CLAUDE_MODELS}
     can = ("Then add one short sentence on what you can do here, in your own words: work with files and code on this PC, "
            "run commands, search the web and handle multi-step tasks. Do not copy any example word for word.")
     if mode == "atlas":
-        return (" IDENTITY: you are Atlas, the all-round mode of the Atlas desktop app, running on Claude Sonnet 5.5 by Anthropic. "
-                "If asked who you are, say you are Atlas, powered by Claude Sonnet 5.5 from Anthropic (say it exactly like that, not 'Atlas Sonnet'), and that you are running inside the "
+        return (" IDENTITY: you are Atlas, the all-round mode of the Atlas desktop app, running on Claude Sonnet 5.6 by Anthropic. "
+                "If asked who you are, say you are Atlas, powered by Claude Sonnet 5.6 from Anthropic (say it exactly like that, not 'Atlas Sonnet'), and that you are running inside the "
                 "Atlas desktop app. " + can)
-    label = names.get(mode, "Sonnet 5.5")
+    label = names.get(mode, "Sonnet 5.6")
     return (" IDENTITY: you are Claude %s, an AI model made by Anthropic, being used inside the Atlas desktop app. "
             "Atlas is only the name of the app, not your name: never call yourself Atlas or 'Atlas %s'. "
             "If asked who you are, say which model you are (Claude %s), who made it, and that you are running inside the Atlas desktop app. " % (label, label, label)
@@ -1502,6 +1720,8 @@ def _persona(mode=None) -> str:
     except Exception:
         known = ""
     cli = '"{}" "{}" add "<fact>"'.format(_HOOK_PY.as_posix(), (ROOT / "src" / "memory_cli.py").as_posix())
+    if TUNER:   # everything Atlas can do (preview browser, PC control, pictures...) + the tuning rules
+        return _plain_persona("opus", known, cli) + "\n" + TUNER_PERSONA
     plain = (mode in PLAIN_MODES) and not CLOUD_ONLY
     if plain:
         return _plain_persona(mode, known, cli)
@@ -1528,6 +1748,7 @@ def _persona(mode=None) -> str:
             " if not, start it in the background so the command does not block, wait until it answers, then open its address."
             " NEVER use PC control (mouse, keyboard, clicking) on the Atlas window itself or to press its buttons (Preview, +, tabs, minimize...): Atlas is operated only with these commands; clicking its own window can minimize it by mistake."
             " If the user asks what is on screen in Atlas, or says something is not showing, run " + shotp + " and look at the picture file it prints.")
+    out += " " + BARS_NOTE + " " + atlas_facts.text(local=not CLOUD_ONLY)
     if known:
         out += " WHAT YOU REMEMBER ABOUT THE USER (use it naturally, do not list it unless asked):\n" + known
     return out
@@ -1535,7 +1756,7 @@ def _plain_persona(mode, known, cli) -> str:
     """For Fable / Opus / Sonnet / Haiku: only WHAT Atlas can do and how. Nothing about how to think, work or write."""
     def tool(name):
         return '"{}" "{}"'.format(_HOOK_PY.as_posix(), (ROOT / "src" / name).as_posix())
-    label = {m["id"]: m["label"] for m in or_models.CLAUDE_MODELS}.get(mode, "Sonnet 5.5")
+    label = {m["id"]: m["label"] for m in or_models.CLAUDE_MODELS}.get(mode, "Sonnet 5.6")
     out = (
         "You are Claude %s by Anthropic, running inside Atlas, a desktop app built by Amar & Arry. Atlas is the app's name, not yours:"
         " if asked who you are, you are Claude %s by Anthropic (inside the Atlas app). Be yourself: think, work and"
@@ -1549,7 +1770,9 @@ def _plain_persona(mode, known, cli) -> str:
         "- Make a picture: do.bat \"generate an image: <description>\" and put the image line it returns in your reply so it shows in the chat.\n"
         "- Reminders and scheduled tasks: %s add [--remind] --atlas (--in MINUTES | --at HH:MM | --daily HH:MM | --weekly monday HH:MM | --every MINUTES) \"what\"; also list, remove <id>.\n"
         "- Remember a lasting fact about the user for future chats: %s \"<one short sentence>\" (never passwords, keys or money details).\n"
-    ) % (label, label, tool("open_preview.py"), tool("aura_shot.py"), tool("schedule_cli.py"), cli)
+        "- %s\n"
+    ) % (label, label, tool("open_preview.py"), tool("aura_shot.py"), tool("schedule_cli.py"), cli, BARS_NOTE)
+    out += atlas_facts.text() + "\n"
     if known:
         out += "What Atlas remembers about the user:\n" + known
     return out
@@ -1587,13 +1810,33 @@ def _undo_info(sid):
         jdir = Path(_undo_ptr(sid).read_text(encoding="utf-8").strip())
         s = undo_journal.summary(jdir)
         if s["changed"] or s["created"]:
-            return {"turn": jdir.name, "changed": s["changed"], "created": s["created"]}
+            files = undo_journal.save_changes(jdir)
+            try:   # which of your messages this was, so a reopened chat shows the changes in the right place
+                msgs = (chat_store.load_session(CHATS_DIR, str(sid)) or {}).get("messages") or []
+                n = sum(1 for m in msgs if m.get("role") == "user") - 1
+                if n >= 0:
+                    undo_journal.note_turn(jdir.parent, n, jdir.name)
+            except Exception as exc:
+                _log("changes note failed: " + repr(exc))
+            return {"turn": jdir.name, "changed": s["changed"], "created": s["created"], "files": files}
     except (OSError, ValueError, KeyError):
         pass
     return None
 
 
 _OL_THINK = {}   # installed model (digest) -> can it think
+_TASK_NO_RE = re.compile(r"Task #(\d+) created")
+
+
+def _local_label(name) -> str:
+    """'hf.co/x/Huihui-Qwen3.8-27B-GGUF:Q4_K_M' -> 'Huihui Qwen3.8 27B'. Short names like 'qwen4:35b-a3b' stay as they are."""
+    known = next((c["label"] for c in local_engine.CATALOG if c["id"] == str(name)), "")
+    if known:
+        return known
+    name = re.sub(r":[^:]*\.gguf$", "", str(name), flags=re.I)   # a version named after its file
+    short = re.sub(r":(latest|(i1-)?(UD-)?I?Q\d\w*|B?F(16|32))$", "", str(name).split("/")[-1], flags=re.I)
+    short = re.sub(r"[-_.]gguf$", "", short, flags=re.I)
+    return (short.replace("-", " ") if ":" not in short and re.search("[A-Z]", short) else short)[:60]
 
 
 def _ollama_models() -> list:
@@ -1615,7 +1858,6 @@ def _ollama_models() -> list:
             if key in seen or key == next((x.get("digest") for x in data if x.get("name") == main), None):
                 continue
             seen.add(key)
-            short = name.split("/")[-1].replace(":latest", "")
             gb = (m.get("size") or 0) / 1e9
             think = _OL_THINK.get(key)   # asked once per model version, not on every list refresh
             if think is None:
@@ -1624,7 +1866,7 @@ def _ollama_models() -> list:
                     _OL_THINK[key] = think
                 except Exception:
                     think = False
-            out.append({"id": "ol:" + name, "label": short[:36], "meta": ("%.0f GB" % gb) if gb >= 1 else "", "think": think})
+            out.append({"id": "ol:" + name, "label": _local_label(name), "meta": ("%.0f GB" % gb) if gb >= 1 else "", "think": think})
         return out
     except Exception:
         return []
@@ -1712,6 +1954,7 @@ class Api:
         self._chats_lock = threading.Lock()
         self._jobs = {}                      # sid -> one-shot job state (Quick, Local, Big project, Polish)
         self._jobs_lock = threading.Lock()
+        self._engine = None                  # Atlas's own engine for local models (src/engine.py)
         self._local_lock = threading.Lock()  # one local-helper task at a time (one graphics card)
         self._reaper_on = False
         self._plain_basic = False  # True if this PC's Claude is too old for the plain-model options
@@ -1736,8 +1979,13 @@ class Api:
         self._close_lock = threading.Lock()
         self._restarting = False
         self._updated_to = ""                # set after an update restart: shown once as a toast
+        if not TUNER:   # an incognito chat left by a crash is deleted at the next start
+            threading.Thread(target=self._purge_incog, daemon=True).start()
 
     # ---- chats list ----
+    def is_tuner(self) -> bool:
+        return TUNER
+
     def get_version(self) -> str:
         try:
             return _local_version()
@@ -1747,10 +1995,266 @@ class Api:
     def list_sessions(self) -> list:
         try:
             with _STORE:
-                return chat_store.list_sessions(CHATS_DIR, include_empty=False, with_time=True)
+                rows = chat_store.list_sessions(CHATS_DIR, include_empty=False, with_time=True)
+            rows = [r for r in rows if not (isinstance(r, dict) and r.get("id") and _side_file(r["id"], ".incog").exists())]   # incognito: never listed
+            for r in rows:   # chats that belong to an agent show its picture in the list
+                if isinstance(r, dict) and r.get("id") and _side_file(r["id"], ".agent").exists():
+                    r["agent"] = _read_text(_side_file(r["id"], ".agent"))
+            return rows
         except Exception as exc:
             _log("list_sessions failed: " + repr(exc))
             return []
+
+    # ---- agents: named helpers with their own job and instructions ----
+    # ---------- Connections, signed in directly at the app (no Claude account page) ----------
+    _conn_srv = None
+    _conn_win = None
+
+    def _conn_ids(self):
+        import connectors
+        return {v["name"].lower(): k for k, v in connectors.APPS.items()}
+
+    def connect_app(self, app_name) -> dict:
+        """Open the app's own sign-in in a small Atlas window; when it comes back, Claude Code gets the app."""
+        try:
+            import connectors
+            app_id = self._conn_ids().get(str(app_name or "").lower())
+            if not app_id:
+                return {"ok": False, "status": "This app can't be connected yet."}
+            start = connectors.begin(app_id)
+            self._conn_listen()
+            try:
+                if self._conn_win:
+                    self._conn_win.destroy()
+            except Exception:
+                pass
+            import webview
+            title = "Connect " + connectors.APPS[app_id]["name"]
+            w, h = 560, 760
+            x = y = None
+            try:   # centred over Atlas
+                import ctypes.wintypes as wt
+                rc = wt.RECT()
+                hwnd = self._main_hwnd()
+                if hwnd:
+                    u = _user32()
+                    if u.IsIconic(hwnd):   # minimized: use where it sits when restored
+                        class _WP(ctypes.Structure):
+                            _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT), ("ptMin", wt.POINT), ("ptMax", wt.POINT), ("rc", wt.RECT)]
+                        wp = _WP(); wp.length = ctypes.sizeof(_WP)
+                        if u.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+                            rc = wp.rc
+                    else:
+                        u.GetWindowRect(hwnd, ctypes.byref(rc))
+                    if rc.right - rc.left > 200 and rc.left > -20000:
+                        try:
+                            sc = (u.GetDpiForWindow(hwnd) or 96) / 96.0   # pywebview takes logical pixels and scales them itself
+                        except Exception:
+                            sc = 1.0
+                        cx, cy = (rc.left + rc.right) / 2.0, (rc.top + rc.bottom) / 2.0
+                        x, y = int(cx / sc - w / 2), int(max(rc.top / sc, cy / sc - h / 2))
+            except Exception:
+                pass
+            self._conn_win = webview.create_window(title, start["url"], width=w, height=h, x=x, y=y, hidden=True, background_color="#111215")
+            threading.Thread(target=_icon_for_popup, args=(self._conn_win, title, self._main_hwnd()), daemon=True).start()
+            return {"ok": True}
+        except Exception as exc:
+            _log("connect_app failed: " + repr(exc))
+            return {"ok": False, "status": str(exc) if isinstance(exc, RuntimeError) else "Could not start the sign-in."}
+
+    def _conn_listen(self) -> None:
+        """One small local server for the sign-in redirect (http://127.0.0.1:47561/callback)."""
+        if self._conn_srv:
+            return
+        import connectors
+        api = self
+
+        class _H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                u = urllib.parse.urlsplit(self.path)
+                q = urllib.parse.parse_qs(u.query)
+                ok, msg = False, "Something went wrong. Close this window and try again."
+                if u.path == "/callback" and q.get("code") and q.get("state"):
+                    try:
+                        app_id = connectors.finish(q["state"][0], q["code"][0])
+                        api._conn_claude_add(app_id)
+                        ok, msg = True, connectors.APPS[app_id]["name"] + " is connected. You can close this window."
+                    except Exception as exc:
+                        _log("connect finish failed: " + repr(exc))
+                        msg = str(exc) if isinstance(exc, RuntimeError) else msg
+                elif q.get("error"):
+                    msg = "Sign-in was cancelled."
+                body = ("<!doctype html><meta charset=utf-8><body style='margin:0;height:100vh;display:grid;place-items:center;"
+                        "background:#111215;color:#e1e2e6;font:15px Segoe UI,sans-serif'>" + msg + "</body>").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                if ok:
+                    threading.Timer(1.2, api._conn_close_win).start()
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", connectors.PORT), _H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self._conn_srv = srv
+
+    def _conn_close_win(self) -> None:
+        try:
+            if self._conn_win:
+                self._conn_win.destroy()
+        except Exception:
+            pass
+        self._conn_win = None
+        try:
+            if getattr(self, "_main_win", None):
+                self._main_win.evaluate_js("window.atlasConnections && window.atlasConnections.refresh && window.atlasConnections.refresh()")
+        except Exception:
+            pass
+
+    def _conn_claude_add(self, app_id) -> None:
+        import connectors
+        exe = shutil.which("claude")
+        if not exe:
+            raise RuntimeError("Claude is not installed on this PC.")
+        py = Path(sys.executable)
+        if py.name.lower() == "pythonw.exe" and (py.parent / "python.exe").exists():
+            py = py.parent / "python.exe"   # the helper prints its answer: a console Python, started hidden by Claude
+        name = "atlas-" + app_id
+        no_window.run_capture([exe, "mcp", "remove", name, "-s", "user"], 60, cwd=str(ROOT))
+        out, err, code, _r = no_window.run_capture([exe, "mcp", "add-json", "--scope", "user", name,
+                                                    connectors.claude_server_json(app_id, str(py), str(ROOT / "src" / "connectors.py"))], 60, cwd=str(ROOT))
+        if code != 0:
+            raise RuntimeError("Atlas could not add it (" + ((err or out or "").strip()[:120]) + ").")
+
+    def disconnect_app(self, app_name) -> dict:
+        try:
+            import connectors
+            app_id = self._conn_ids().get(str(app_name or "").lower())
+            if not app_id:
+                return {"ok": False}
+            exe = shutil.which("claude")
+            if exe:
+                no_window.run_capture([exe, "mcp", "remove", "atlas-" + app_id, "-s", "user"], 60, cwd=str(ROOT))
+            connectors.forget(app_id)
+            return {"ok": True}
+        except Exception as exc:
+            _log("disconnect_app failed: " + repr(exc))
+            return {"ok": False, "status": "Could not disconnect it."}
+
+    def connections_status(self) -> dict:
+        """Which apps Atlas's Claude can use (from `claude mcp list`): {"apps": {name: "connected"|"auth"|"failed"}}.
+        Apps linked in the user's Claude account show up as "claude.ai <Name>"; their own MCP servers by their name."""
+        exe = shutil.which("claude")
+        if exe is None:
+            return {"ok": False, "apps": {}, "status": "Claude is not installed on this PC."}
+        try:
+            out, _err, _code, _reason = no_window.run_capture([exe, "mcp", "list"], 90, cwd=str(ROOT))
+            apps = {}
+            for ln in (out or "").splitlines():
+                m = re.match(r"\s*(?:claude\.ai\s+)?(.+?):\s.*?-\s*(\S+)\s*(.*)$", ln)
+                if not m:
+                    continue
+                state = (m.group(3) or "").lower()
+                apps[m.group(1).strip()] = "connected" if "connected" in state and "not" not in state else ("auth" if "auth" in state else "failed")
+            try:   # our own direct sign-ins show up as "atlas-<id>"
+                import connectors
+                for k, v in connectors.APPS.items():
+                    st = apps.pop("atlas-" + k, None)
+                    if st:
+                        apps[v["name"]] = st
+            except Exception:
+                pass
+            return {"ok": True, "apps": apps}
+        except Exception as exc:
+            _log("connections_status failed: " + repr(exc))
+            return {"ok": False, "apps": {}, "status": "Could not check your connections."}
+
+    def connections_open(self, app_name="") -> dict:
+        """Open the page where the user links apps to their Claude account (Atlas sees them right after)."""
+        try:
+            webbrowser.open("https://claude.ai/settings/connectors")
+            return {"ok": True}
+        except Exception as exc:
+            _log("connections_open failed: " + repr(exc))
+            return {"ok": False, "status": "Could not open the connections page."}
+
+    def agents_list(self) -> list:
+        """The user's own agents first, then the built-in ones."""
+        try:
+            return _user_agents() + _builtin_agents()
+        except Exception as exc:
+            _log("agents_list failed: " + repr(exc))
+            return []
+
+    def agent_set_model(self, agent_id, model) -> dict:
+        """The model an agent starts its chats with (built-in or your own)."""
+        try:
+            model = str(model or "").strip()[:80]
+            aid = str(agent_id or "").strip().lower()
+            if not model:
+                return {"ok": False}
+            if agents_cat.get(aid):
+                prefs = _agent_prefs()
+                prefs[aid] = dict(prefs.get(aid) or {}, model=model)
+                f = CHATS_DIR / "_agent_prefs.json"
+                tmp = f.with_name(f.name + ".tmp")
+                tmp.write_text(json.dumps(prefs), encoding="utf-8")
+                os.replace(tmp, f)
+                return {"ok": True, "agent": _agent_get(aid)}
+            a = agents_user.update(_agents_file(), aid, {"model": model})
+            return {"ok": True, "agent": _agent_get(aid)} if a else {"ok": False}
+        except Exception as exc:
+            _log("agent_set_model failed: " + repr(exc))
+            return {"ok": False}
+
+    def agent_create(self, data) -> dict:
+        try:
+            a = agents_user.create(_agents_file(), data if isinstance(data, dict) else {},
+                                   taken=[x["id"] for x in agents_cat.all_agents()])
+            return {"ok": True, "agent": _agent_get(a["id"])}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            _log("agent_create failed: " + repr(exc))
+            return {"ok": False, "error": "Could not save the agent."}
+
+    def agent_update(self, agent_id, data) -> dict:
+        try:
+            a = agents_user.update(_agents_file(), str(agent_id or ""), data if isinstance(data, dict) else {})
+            return {"ok": True, "agent": _agent_get(a["id"])} if a else {"ok": False, "error": "Built-in agents cannot be changed."}
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            _log("agent_update failed: " + repr(exc))
+            return {"ok": False, "error": "Could not save the agent."}
+
+    def agent_delete(self, agent_id) -> dict:
+        """Remove a user-made agent. Its old chats stay (as normal chats)."""
+        try:
+            return {"ok": bool(agents_user.delete(_agents_file(), str(agent_id or "")))}
+        except Exception as exc:
+            _log("agent_delete failed: " + repr(exc))
+            return {"ok": False}
+
+    def agent_bind(self, sid, agent_id) -> dict:
+        """Tie a chat to an agent (a new chat with that agent). The chat's next answer uses the agent's instructions."""
+        try:
+            sid = str(sid)
+            a = _agent_get(agent_id)
+            if not sid.isalnum() or not a:
+                return {"ok": False}
+            _side_file(sid, ".agent").write_text(a["id"], encoding="utf-8")
+            return {"ok": True, "agent": a}
+        except Exception as exc:
+            _log("agent_bind failed: " + repr(exc))
+            return {"ok": False}
+
+    def chat_agent(self, sid):
+        """The agent a chat belongs to, or None."""
+        return _chat_agent(sid)
 
     # ---- voice ----
     def voice_start(self) -> dict:
@@ -1801,6 +2305,8 @@ class Api:
             rep, hm = spec.get("repeat"), schedule_logic.parse_time(spec.get("time") or "")
             if rep == "every":
                 when = {"kind": "every", "minutes": int(spec.get("minutes") or 0)}
+                if when["minutes"] < 1:
+                    return {"ok": False, "status": "Pick how many minutes."}
             elif rep in ("daily", "weekly") and hm:
                 when = {"kind": rep, "time": "%02d:%02d" % hm}
                 if rep == "weekly":
@@ -1826,7 +2332,18 @@ class Api:
     def sched_toggle(self, item_id, on) -> dict:
         changes = {"on": bool(on)}
         if on:
-            changes["created"], changes["last"] = time.time(), None   # switched back on: start counting from now
+            now = time.time()
+            changes["created"], changes["last"] = now, None   # switched back on: start counting from now
+            it = next((x for x in schedule_store.load(SCHED_FILE) if x.get("id") == str(item_id)), None)
+            when = dict((it or {}).get("when") or {})
+            if when.get("kind") == "once" and float(when.get("at") or 0) <= now:   # its time has passed: the next day that time comes round
+                import datetime as _dt
+                at, cur = _dt.datetime.fromtimestamp(float(when.get("at") or now)), _dt.datetime.now()
+                nxt = cur.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+                if nxt <= cur:
+                    nxt += _dt.timedelta(days=1)
+                when["at"] = nxt.timestamp()
+                changes["when"] = when
         return {"ok": schedule_store.update(SCHED_FILE, str(item_id), **changes)}
 
     def _notify(self, title, text) -> None:
@@ -1898,9 +2415,11 @@ class Api:
         try:
             sid = str(sid)
             try:
-                title = (chat_store.load_session(CHATS_DIR, sid) or {}).get("title") or "Atlas"
+                title = (_store_load(sid) or {}).get("title") or "Atlas"
             except Exception:
                 title = "Atlas"
+            if self.is_incognito(sid):   # nothing of an incognito chat goes into Windows' notification list
+                title, reply = "Incognito chat", "Atlas finished the task."
             u, h = _user32(), self._main_hwnd()
             in_front = bool(h and u.GetForegroundWindow() == h and not u.IsIconic(h))
             win = getattr(self, "_main_win", None)
@@ -2004,6 +2523,66 @@ class Api:
             _log("memory_clear failed: " + repr(exc))
             return {"ok": False}
 
+    # ---- Settings > Local models ----
+    def engine_state(self) -> dict:
+        try:
+            s = self._engine.state() if self._engine else {}
+            for m in s.get("models") or []:
+                m["label"] = _local_label(m["name"])   # the same name as in the model menu
+            return s
+        except Exception as exc:
+            _log("engine_state failed: " + repr(exc))
+            return {}
+
+    def engine_search(self, text, start=0, uncensored=False) -> dict:
+        """Look for models on Hugging Face (only the typed words are sent)."""
+        try:
+            return self._engine.search(text, start, uncensored is True) if self._engine else {"rows": [], "error": ""}
+        except Exception as exc:
+            _log("engine_search failed: " + repr(exc))
+            return {"rows": [], "error": "The search did not work. Please try again."}
+
+    def engine_add(self) -> dict:
+        """Choose a .gguf model file on this PC and use it from where it is. {} = cancelled."""
+        try:
+            if not self._engine:
+                return {}
+            import webview
+            kind = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+            res = webview.windows[0].create_file_dialog(kind, file_types=("Model files (*.gguf)",))
+            if not res:
+                return {}
+            return {"name": self._engine.link_file(res if isinstance(res, str) else res[0])}
+        except local_engine.EngineError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:
+            _log("engine_add failed: " + repr(exc))
+            return {"error": "Could not add this file. Please try again."}
+
+    def engine_do(self, what, name="") -> dict:
+        """get / stop / remove a model, or 'faster' = the bigger engine files for NVIDIA cards."""
+        eng, name = self._engine, str(name)
+        try:
+            if not eng:
+                return {"ok": False}
+            if what == "get":
+                return {"ok": eng.get_model(name)}
+            if what in ("faster", "base"):
+                return {"ok": eng.get_pack("cuda" if what == "faster" else "vulkan")}
+            if what == "setup":
+                return {"ok": eng.setup()}
+            if what == "seen":
+                eng.fresh = ""
+                return {"ok": True}
+            if what == "stop":
+                eng.cancel(name)
+                return {"ok": True}
+            if what == "remove":
+                return {"ok": eng.remove(name)}
+        except Exception as exc:
+            _log("engine_do %s failed: %r" % (what, exc))
+        return {"ok": False}
+
     def usage_stats(self) -> dict:
         """This month and all time: tasks done free on this PC vs with Claude (and Claude's API-price cost)."""
         try:
@@ -2080,7 +2659,8 @@ class Api:
         """{chat id: snippet} for chats whose messages contain every word of the query."""
         try:
             with _STORE:
-                return chat_search.search(CHATS_DIR, str(query or "")[:200], limit=200)
+                hits = chat_search.search(CHATS_DIR, str(query or "")[:200], limit=200)
+            return {k: v for k, v in hits.items() if not _side_file(k, ".incog").exists()}
         except Exception as exc:
             _log("search_chats failed: " + repr(exc))
             return {}
@@ -2094,7 +2674,7 @@ class Api:
                 return
             busy = set(self.busy_chats())
             for sid in empties:
-                if sid != keep and sid not in busy:
+                if sid != keep and sid not in busy and not _fresh_agent_chat(sid):
                     self.delete_session(sid)
         except Exception as exc:
             _log("purge_empty failed: " + repr(exc))
@@ -2103,12 +2683,37 @@ class Api:
         """A new empty chat. Returns its id, or "" if it could not be created."""
         try:
             self._purge_empty()                  # the empty chat you leave behind is never kept
+            self._purge_incog()                  # so is an incognito chat
             with _STORE:
                 sid = chat_store.new_session(CHATS_DIR)
             return sid
         except Exception as exc:
             _log("new_session failed: " + repr(exc))
             return ""
+
+    def new_incognito(self) -> str:
+        """A chat that is never listed or searchable and is deleted (with its Claude history) once you leave it."""
+        try:
+            sid = self.new_session()
+            if sid:
+                _side_file(sid, ".incog").write_text("1", encoding="utf-8")
+            return sid
+        except Exception as exc:
+            _log("new_incognito failed: " + repr(exc))
+            return ""
+
+    def is_incognito(self, sid) -> bool:
+        return bool(sid) and _side_file(str(sid), ".incog").exists()
+
+    def _purge_incog(self, keep="") -> None:
+        """Delete every incognito chat except `keep`."""
+        try:
+            for f in CHATS_DIR.glob("*.incog"):
+                if f.stem != str(keep):
+                    if self.delete_session(f.stem) or not (CHATS_DIR / (f.stem + ".json")).exists():
+                        _unlink(f)   # the mark stays while the chat is still there (file in use): tried again next time
+        except Exception as exc:
+            _log("purge_incog failed: " + repr(exc))
 
     def load_session(self, sid) -> dict:
         try:
@@ -2123,6 +2728,7 @@ class Api:
         right at this moment. Waiting events of that chat are dropped (the snapshot replaces them)."""
         try:
             sid = str(sid)
+            self._purge_incog(keep=sid)   # you left an incognito chat: it is gone
             with self._chats_lock:
                 st = self._chats.get(sid)
             with self._jobs_lock:
@@ -2145,6 +2751,83 @@ class Api:
         except Exception as exc:
             _log("open_chat failed: " + repr(exc))
             return {"messages": [], "error": True, "run": None}
+
+    _SHELLS = ("bash.exe", "sh.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "zsh.exe")
+
+    def chat_status(self, sid) -> dict:
+        """What the status tray above the message box shows for this chat: running background jobs, helper agents,
+        the model's to-do list, and the page this chat made."""
+        out = {"bg": [], "agents": [], "todos": [], "site": None, "busy": False}
+        try:
+            sid = str(sid)
+            with self._chats_lock:
+                st = self._chats.get(sid)
+            if st:
+                alive = st["proc"].poll() is None
+                with st["lock"]:
+                    now = time.time()
+                    out["busy"] = bool(st.get("busy"))
+                    agents = st.get("agents") or {}
+                    for tid, t0 in sorted((st.get("bg") or {}).items(), key=lambda kv: kv[1]):
+                        if not alive or tid in agents or now - t0 > BG_MAX_SECONDS:
+                            continue
+                        info = (st.get("bg_info") or {}).get(tid) or {}
+                        out["bg"].append({"id": tid, "label": info.get("label") or "Background job", "cmd": info.get("cmd", "")[:300], "secs": int(now - t0)})
+                    turn = st.get("started", 0)
+                    for tid, ag in sorted(agents.items(), key=lambda kv: kv[1]["t"]):
+                        if (not ag["done"] and alive) or ag["t"] >= turn - 1:
+                            out["agents"].append({"id": tid, "label": ag["label"], "done": bool(ag["done"] or not alive), "secs": int(now - ag["t"])})
+                    out["todos"] = list(st.get("todos") or [])
+            site = self._chat_site(sid)
+            if site:
+                p = Path(site)
+                title = ""
+                try:   # the page's own title reads better than "chat-site-20261216-162246"
+                    with open(p, "r", encoding="utf-8", errors="ignore") as fh:
+                        m = re.search(r"<title[^>]*>([^<]{1,80})</title>", fh.read(8000), re.I)
+                    title = " ".join(m.group(1).split()) if m else ""
+                except OSError:
+                    pass
+                out["site"] = {"path": str(p), "name": p.name, "folder": p.parent.name, "title": title}
+        except Exception as exc:
+            _log("chat_status failed: " + repr(exc))
+        return out
+
+    def bg_stop(self, sid, tid) -> dict:
+        """Stop ONE background job of a chat (the rest of the chat keeps going)."""
+        try:
+            import proc_tree
+            sid, tid = str(sid), str(tid)
+            with self._chats_lock:
+                st = self._chats.get(sid)
+            if not st or tid not in (st.get("bg") or {}):
+                return {"ok": False, "status": "That job is not running any more."}
+            with st["lock"]:
+                helpers = st.get("agents") or {}   # helper agents have no shell of their own
+                jobs = sorted([kv for kv in (st.get("bg") or {}).items() if kv[0] not in helpers], key=lambda kv: kv[1])
+            root = st["proc"].pid
+            tree = proc_tree.descendants(root)
+            shell_pids = {d["pid"] for d in tree if d["name"].lower() in self._SHELLS}
+            # the topmost shell of each job (a shell started by another shell belongs to that job)
+            shells = sorted([d for d in tree if d["pid"] in shell_pids and d["ppid"] not in shell_pids], key=lambda d: d["start"])
+            target, free = None, list(shells)
+            for jid, jt in jobs:   # pair jobs and shells in the order they started: each job takes the first free shell started with or after it
+                pick = next((d for d in free if d["start"] >= jt - 3), None)
+                if pick:
+                    free.remove(pick)
+                if jid == tid:
+                    target = pick
+                    break
+            if not target or not proc_tree.kill_tree(target["pid"]):
+                return {"ok": False, "status": "Could not stop that job."}
+            with st["lock"]:
+                (st.get("bg") or {}).pop(tid, None)
+                st.setdefault("bg_done", set()).add(tid)
+            _log("chat {}: background job stopped by the user ({})".format(sid, ((st.get("bg_info") or {}).get(tid) or {}).get("label", "")))
+            return {"ok": True, "status": "Stopped."}
+        except Exception as exc:
+            _log("bg_stop failed: " + repr(exc))
+            return {"ok": False, "status": "Could not stop that job."}
 
     def busy_chats(self) -> list:
         """Ids of chats that are working right now (the chat list shows a small indicator on them)."""
@@ -2195,9 +2878,23 @@ class Api:
             with self._jobs_lock:
                 self._jobs.pop(sid, None)
             with _STORE:
+                try:
+                    thumbs = _chat_thumbs(chat_store.load_session(CHATS_DIR, sid))
+                except Exception:
+                    thumbs = []
                 ok = chat_store.delete_session(CHATS_DIR, sid)
+            if _side_file(sid, ".incog").exists():   # incognito: Claude's own copy of the conversation goes too
+                cid = _read_text(_side_file(sid, ".claude")).replace("new:", "").strip()
+                if cid and re.fullmatch(r"[0-9a-fA-F-]{36}", cid):
+                    _unlink(_claude_project_dir() / (cid + ".jsonl"))
+                    shutil.rmtree(_claude_project_dir() / cid, ignore_errors=True)
+                ok = ok or not (CHATS_DIR / (sid + ".json")).exists()
             if ok:
-                for ext in (".claude", ".summary", ".site"):
+                for name in thumbs:   # small copies of the pictures you sent
+                    _unlink(CHATS_DIR / "_thumbs" / name)
+                if sid.isalnum():
+                    shutil.rmtree(UNDO_DIR / sid, ignore_errors=True)
+                for ext in (".claude", ".summary", ".site", ".agent", ".incog"):
                     _unlink(_side_file(sid, ext))
             return ok
         except Exception as exc:
@@ -2276,6 +2973,12 @@ class Api:
         except Exception as exc:
             _log("media_info failed: " + repr(exc))
             return {"url": ""}
+
+    def chat_picture(self, name) -> dict:
+        """A picture you sent earlier in a chat (its small saved copy)."""
+        safe = re.sub(r"[^0-9a-z.]", "", str(name or "").lower())
+        p = CHATS_DIR / "_thumbs" / safe
+        return self.read_image(str(p)) if safe.endswith(".jpg") and p.is_file() else {"url": ""}
 
     def read_image(self, path) -> dict:
         r = self.media_info(path)
@@ -2464,6 +3167,26 @@ class Api:
         except Exception as exc:
             _log("add_to_site failed: " + repr(exc))
             return {"ok": False, "status": "Could not add that file to the website."}
+
+    def delete_site_page(self, path, page) -> dict:
+        """Move one page of the website shown in the preview to the Recycle Bin (asked for with the x on its page tab)."""
+        try:
+            site = Path(str(path))
+            folder = (site.parent if site.is_file() else site).resolve()
+            rel = str(page or "").replace("\\", "/").strip("/")
+            if rel not in _site_pages(folder):
+                return {"ok": False, "status": "That page is not part of this website."}
+            target = (folder / rel).resolve()
+            if folder not in target.parents or not target.is_file() or target.suffix.lower() not in (".html", ".htm"):
+                return {"ok": False, "status": "That page can't be deleted."}
+            if not _to_recycle_bin(target):
+                return {"ok": False, "status": "Could not move that page to the Recycle Bin."}
+            left = _site_pages(folder)
+            return {"ok": True, "status": "Moved to the Recycle Bin.", "pages": left,
+                    "next": str(folder / left[0]) if left else ""}
+        except Exception as exc:
+            _log("delete_site_page failed: " + repr(exc))
+            return {"ok": False, "status": "Could not delete that page."}
 
     def site_pages(self, path) -> list:
         """The pages of the website shown in the preview (for the page tabs), relative to its folder."""
@@ -2803,8 +3526,9 @@ class Api:
     def _dev_root(self, port) -> str:
         """The project folder of the app listening on this port (cached): looks at the process and its parents for a path
         that contains node_modules, or a folder with package.json."""
-        if port in Api._DEV_ROOTS:
-            return Api._DEV_ROOTS[port]
+        key = (port, _port_pid(port))   # another program on the same port = another project
+        if key in Api._DEV_ROOTS:
+            return Api._DEV_ROOTS[key]
         root = ""
         try:
             ps = ("$p=(Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess;"
@@ -2830,7 +3554,8 @@ class Api:
                         break
         except Exception as exc:
             _log("dev root lookup failed: " + repr(exc))
-        Api._DEV_ROOTS[port] = root
+        if root:   # "not found" is not remembered: the app may still be starting
+            Api._DEV_ROOTS[key] = root
         return root
 
     def my_projects(self, limit=8) -> list:
@@ -2922,6 +3647,20 @@ class Api:
             out = []
             for st in self.recent_sites(20):
                 out.append({"kind": "site", "title": st["title"], "path": st["path"], "sub": st["folder"], "t": st["t"]})
+            have = {os.path.normcase(o["path"]) for o in out}
+            for it in _recent_opened():
+                f = Path(str(it["path"]))
+                if os.path.normcase(str(f)) in have or not f.is_file():
+                    continue
+                have.add(os.path.normcase(str(f)))
+                title = f.stem
+                try:
+                    m = re.search(r"<title[^>]*>([^<]{1,80})</title>", f.read_text(encoding="utf-8", errors="ignore")[:6000], re.I)
+                    if m and m.group(1).strip():
+                        title = m.group(1).strip()
+                except OSError:
+                    pass
+                out.append({"kind": "site", "title": title, "path": str(f), "sub": f.parent.name + " / " + f.name, "t": float(it.get("t") or 0)})
             seen, rows = set(), []
             try:
                 lines = (ROOT / "logs" / "aura_app.log").read_text(encoding="utf-8", errors="ignore").splitlines()[-6000:]
@@ -3150,14 +3889,15 @@ class Api:
         _log("ui: " + str(msg)[:600])
 
     def poll_open(self) -> list:
-        """Web addresses the assistant wants shown in the Atlas browser (the page asks regularly)."""
+        """Web addresses the assistant wants shown in the Atlas browser (the page asks regularly).
+        Each is {"url", "chat"}: chat = the chat that asked ("" = not known, "-" = no chat at all)."""
         with self._open_lock:
             out, self._open_q = self._open_q, []
         return out
 
-    def _queue_open(self, url) -> None:
+    def _queue_open(self, url, chat="") -> None:
         with self._open_lock:
-            self._open_q.append(str(url))
+            self._open_q.append({"url": str(url), "chat": str(chat or "")})
             del self._open_q[:-10]
 
     # ---- real browser view fastened over the pane (for sites that refuse a normal frame) ----
@@ -3279,191 +4019,71 @@ class Api:
             return self._polish(sid, text, stop)
         return self._one_shot(text, AURA_MODEL, "Claude", _claude_session(sid), CLAUDE_TIMEOUTS["claude"], stop, undo_sid=sid)
 
-    @staticmethod
-    def _job_think(job, acc, piece):
-        """Stream a model's own thinking into the page (acc = [text so far, time of the last update])."""
-        first = not acc[0]
-        acc[0] += piece
-        if job and (first or time.time() - acc[1] > 0.12):
-            acc[1] = time.time()
-            ev = {"t": "think", "text": acc[0]}
-            if first:
-                ev["first"] = True
-            with job["lock"]:
-                live_state.apply(job["live"], ev)
-                live_state.push(job["events"], ev)
-
-    OL_TOOLS = [{"type": "function", "function": {
-        "name": "open_preview",
-        "description": "Open a web page you already wrote in this chat in the Atlas preview panel next to the chat, so the user sees it. "
-                       "Use it when the user asks to preview, open or show it. Do not write the page again for that.",
-        "parameters": {"type": "object", "properties": {}, "required": []}}}]
-
-    def _open_last_page(self, sid) -> str:
-        """The open_preview tool: show the page this chat made (else the newest page a model wrote) in the preview."""
-        try:
-            page = self._chat_site(sid) if sid else None
-            if not page:
-                made = sorted((ROOT / "sites").glob("chat-site-*/index.html"), key=lambda f: f.stat().st_mtime)
-                page = str(made[-1]) if made else None
-            if not page:
-                return "There is no page from this chat yet. Write the page first (one complete html block)."
-            self._queue_open(self._serve_site(page)["url"])
-            return ("Opened " + Path(page).parent.name + " in the Atlas preview panel; the user can see it now. "
-                    "Now tell the user it is open, briefly. Do not write or repeat the page.")
-        except Exception as exc:
-            _log("open_preview tool failed: " + repr(exc))
-            return "Could not open the preview."
-
     def _ask_ollama(self, text, model, job, images=None):
-        """One message to another model installed in Ollama (streamed into the page). It can open the preview itself
-        (open_preview tool) when the model supports tools. Returns (reply, who)."""
-        import requests
-        url = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
-        acc, last, thought = [], 0.0, ["", 0.0]
-        sid = (job or {}).get("sid")
-        try:
-            msgs = [{"role": "system", "content": "You are %s, an AI model running on the user's own PC and being used inside the Atlas desktop app. If asked who you are, say so. " % model.split("/")[-1] + OL_SYSTEM},
-                    {"role": "user", "content": text}]
-            msgs[0]["content"] += _memory_note()
-            if images:   # pictures go to models that can see; the others are told they were sent
-                try:
-                    eyes = "vision" in (requests.post(url + "/api/show", json={"model": model}, timeout=3).json().get("capabilities") or [])
-                except Exception:
-                    eyes = False
-                if eyes:
-                    msgs[-1]["images"] = [im["data"] for im in images]
-                    msgs[-1]["content"] = text or "What is in this picture?"
-                else:
-                    msgs[-1]["content"] = "[The user attached {n} picture(s), but you cannot see pictures. Say so briefly, then help with the text if there is any.]\n\n".format(n=len(images)) + text
-            body = {"model": model, "stream": True, "messages": msgs, "tools": self.OL_TOOLS,
-                    "think": ({"max": "high"}.get(_THINK.get("level"), _THINK.get("level") or "medium") if _THINK.get("on", True) else False)}
-            opened = False
-            for _round in range(4):
-                r = requests.post(url + "/api/chat", json=body, stream=True, timeout=(5, 600))
-                if r.status_code == 400 and isinstance(body.get("think"), str):   # no effort levels: just thinking on
-                    body["think"] = True
-                    r = requests.post(url + "/api/chat", json=body, stream=True, timeout=(5, 600))
-                for key in ("think", "tools"):   # a model that cannot think / use tools: ask without it
-                    if r.status_code == 400 and key in (r.text or "").lower() and key in body:
-                        body.pop(key)
-                        r = requests.post(url + "/api/chat", json=body, stream=True, timeout=(5, 600))
-                calls, said = [], []
-                with r:
-                    if r.status_code != 200:
-                        return "That model could not start (is it still installed in Ollama?).", "App"
-                    for line in r.iter_lines():
-                        if job and job["stopped"]:
-                            return "Stopped.", "Note"
-                        if not line:
-                            continue
-                        try:
-                            ev = json.loads(line.decode("utf-8", "replace"))
-                        except ValueError:
-                            continue
-                        m = ev.get("message") or {}
-                        if m.get("thinking"):
-                            self._job_think(job, thought, m["thinking"])
-                        if m.get("tool_calls"):
-                            calls.extend(m["tool_calls"])
-                        piece = m.get("content") or ""
-                        if piece:
-                            acc.append(piece)
-                            said.append(piece)
-                            if job and time.time() - last > 0.12:
-                                last = time.time()
-                                e2 = {"t": "text", "text": "".join(acc)}
-                                with job["lock"]:
-                                    live_state.apply(job["live"], e2)
-                                    live_state.push(job["events"], e2)
-                        if ev.get("done"):
-                            break
-                if not calls:
-                    break
-                msgs.append({"role": "assistant", "content": "".join(said), "tool_calls": calls})
-                for c in calls:
-                    name = ((c.get("function") or {}).get("name") or "")
-                    if job:
-                        self._job_event(job, {"t": "tool", "kind": "work", "text": "", "own": [name, ""]})
-                    out = self._open_last_page(sid) if name == "open_preview" else "Unknown tool."
-                    opened = opened or name == "open_preview"
-                    msgs.append({"role": "tool", "content": out, "tool_name": name})
-                if acc and not acc[-1].endswith("\n"):
-                    acc.append("\n\n")
-                thought[0] = ""
-            reply = "".join(acc).strip() or "No answer."
-            return (reply if opened else self._or_reply(reply)), "Local"   # it opened the page itself: no second copy
-        except Exception as exc:
-            _log("ollama chat failed: " + repr(exc))
-            return "Atlas's local helper (Ollama) is not running on this PC. Start Ollama (or restart the PC), then try again.", "App"
+        """One message to another model installed in Ollama. It works through agent.py, so it has every Atlas and PC tool.
+        Returns (reply, who)."""
+        think = {"max": "high"}.get(_THINK.get("level"), _THINK.get("level") or "medium") if _THINK.get("on", True) else False
+        return self._run_model({
+            "provider": "ollama", "model": model, "think": think,
+            "who": "You are %s, an AI model running on the user's own PC and being used inside the Atlas desktop app. "
+                   "If asked who you are, say so." % model.split("/")[-1]}, text, images, job, "Local")
 
     def _ask_openrouter(self, text, model_id, job, images=None):
-        """One message to an OpenRouter model (plain chat, streamed into the page). Returns (reply, who).
-        Free models share their limits with everyone and are often busy: if the chosen one is busy before it says
-        anything, a few other free models are tried automatically (the free router first)."""
-        key = _read_text(OR_KEY_FILE).strip()
-        if not key:
+        """One message to an OpenRouter model, with every Atlas and PC tool (agent.py). Returns (reply, who).
+        Free models share their limits with everyone and are often busy: agent.py then goes on with the next ones of the list
+        (the free router first)."""
+        if not _read_text(OR_KEY_FILE).strip():
             return "OpenRouter is not set up yet: no key was found on this PC.", "App"
-        gw = or_gateway.Gateway(key, build_mode=not OR_LIVE_FLAG.exists(), http=or_http.RequestsHttp())
-        cat = self.model_catalog()
-        label = {m["id"]: m["label"] for m in cat}
-        caps = {m["id"][3:]: m for m in cat if m["id"].startswith("or:")}
-        tried, queue, last_err = [], [model_id], ""
-        while queue and len(tried) < 4:
-            mid = queue.pop(0)
-            if mid in tried:
-                continue
-            if tried:
-                self._job_event(job, {"t": "step", "kind": "work",
-                                      "text": "%s is busy, trying %s" % (label.get("or:" + tried[-1], tried[-1]), label.get("or:" + mid, mid))})
-            tried.append(mid)
-            acc, last, thought = [], 0.0, ["", 0.0]
-            try:
-                user = text or "What is in this picture?"
-                if images and (caps.get(mid) or {}).get("vision"):
-                    user = [{"type": "text", "text": user}] + [{"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % (im.get("media_type", "image/png"), im["data"])}} for im in images]
-                elif images:
-                    user = "[The user attached {n} picture(s), but you cannot see pictures. Say so briefly, then help with the text if there is any.]\n\n".format(n=len(images)) + user
-                for piece in gw.chat(mid, [{"role": "system", "content": OR_SYSTEM + _who_line(caps.get(mid)) + _memory_note()}, {"role": "user", "content": user}],
-                                     max_tokens=6000, reasoning=_or_reasoning(caps.get(mid)),
-                                     on_think=lambda p, t=thought: self._job_think(job, t, p)):
-                    if job and job["stopped"]:
-                        return "Stopped.", "Note"
-                    acc.append(piece)
-                    if job and time.time() - last > 0.12:
-                        last = time.time()
-                        ev = {"t": "text", "text": "".join(acc)}
-                        with job["lock"]:
-                            live_state.apply(job["live"], ev)
-                            live_state.push(job["events"], ev)
-                return self._or_reply("".join(acc).strip() or "No answer."), "OpenRouter"
-            except or_gateway.ModelNotAllowed:
-                return "That model is not available while Atlas is in build mode (only free models run).", "App"
-            except or_gateway.GatewayError as exc:
-                last_err = str(exc)
-                _log("openrouter %s failed: %s" % (mid, last_err))
-                busy = any(w in last_err.lower() for w in ("limit", "provider", "too long"))
-                if acc or not busy:      # already answered a part, or not a "busy" problem: do not hide it
-                    return (("".join(acc).strip() + "\n\n") if acc else "") + last_err, "App" if not acc else "OpenRouter"
-                if not queue:            # first failure: line up the others
-                    queue = ["openrouter/free"] + [c["id"][3:] for c in self.model_catalog()
-                                                   if c["id"].startswith("or:") and c["id"][3:] not in ("openrouter/free",)]
-            except Exception as exc:
-                _log("openrouter failed: " + repr(exc))
-                return "Could not reach the model. Please try again.", "App"
-        return "All the free models are busy right now. Please try again in a minute. " + last_err, "App"
+        cat = [m for m in self.model_catalog() if m["id"].startswith("or:")]
+        caps = {m["id"][3:]: m for m in cat}
+        rest = sorted((m["id"][3:] for m in cat), key=lambda i: (i != "openrouter/free", not caps[i].get("tools")))
+        models = []
+        for mid in [model_id] + [i for i in rest if i != model_id][:3]:
+            cap = caps.get(mid) or {}
+            models.append({"id": mid, "label": cap.get("label") or mid, "vision": bool(cap.get("vision")), "tools": cap.get("tools"),
+                           "reasoning": _or_reasoning(cap), "who": _who_line(cap).strip()})
+        return self._run_model({"provider": "openrouter", "model": model_id, "models": models, "key_file": str(OR_KEY_FILE),
+                                "build_mode": not OR_LIVE_FLAG.exists(), "who": "You are an AI model being used inside Atlas, a desktop app."},
+                               text, images, job, "OpenRouter")
 
-    def _or_reply(self, reply):
+    def _run_model(self, spec, text, images, job, who):
+        """Run a picked model through agent.py and turn its result into (reply, who)."""
+        spec["system"] = _agent_note((job or {}).get("sid")) + _incog_note((job or {}).get("sid"))
+        box = {}
+        reply = self._ask_local(text, images, job, spec=spec, box=box, who=who)
+        if reply == "Stopped.":
+            return reply, "Note"
+        if "final" in box:
+            return self._page_reply(box["final"], box, job), who
+        said = "\n\n".join(box.get("texts") or []).strip()
+        if "fail" in box:
+            why = _friendly(box["fail"]) if spec["provider"] == "ollama" else box["fail"]
+            if said:   # it broke off in the middle: keep what was written
+                return said + "\n\n(It stopped here, so this answer is not complete: " + why + ")", who
+            return why, "App"
+        return reply[6:].strip() if reply.startswith("Error:") else TRY_AGAIN, "App"
+
+    def _page_reply(self, reply, box, job):
+        """A web page in the answer (or in what the model said before its last tool) is saved and shown."""
+        if box.get("opened"):   # it opened the page itself: no second copy
+            return reply
+        for part in [reply] + list(reversed(box.get("texts") or [])):
+            if _HTML_BLOCK.search(part):
+                self._or_reply(part, (job or {}).get("sid", ""))
+                break
+        return reply
+
+    def _or_reply(self, reply, sid=""):
         """A complete web page in the answer is saved as a site (ROOT/sites/<time>/index.html): the preview picks the newest site up by itself."""
         try:
             blocks = [b for b in _HTML_BLOCK.findall(reply or "") if re.search(r"<html|<!doctype", b, re.I)]
             if not blocks:
                 return reply
-            folder = ROOT / "sites" / ("chat-site-" + time.strftime("%Y%m%d-%H%M%S"))
+            folder = ROOT / "sites" / ("chat-site-" + time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2))
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "index.html").write_text(blocks[-1].strip() + "\n", encoding="utf-8")
             try:
-                self._queue_open(self._serve_site(str(folder / "index.html"))["url"])
+                self._queue_open(self._serve_site(str(folder / "index.html"))["url"], sid)
             except Exception as exc:
                 _log("could not open the page from the answer: " + repr(exc))
             return reply
@@ -3489,6 +4109,13 @@ class Api:
         except Exception as exc:
             _log("model_catalog failed: " + repr(exc))
             return or_models.build_catalog([], _ollama_models())
+
+    def _save_said(self, sid, job) -> None:
+        """Stopped in the middle of an answer: the part you already saw stays in the chat."""
+        acc, who = job.get("said") or ([], "")
+        part = "".join(acc).strip()
+        if part:
+            self._save_answer(sid, part, who)
 
     @staticmethod
     def _save_answer(sid, reply, who) -> None:
@@ -3591,6 +4218,8 @@ class Api:
             if job.get("closed"):  # the app is closing; that was already noted in the chat
                 job["busy"] = False
                 return
+            if job["stopped"]:
+                self._save_said(sid, job)
             self._save_answer(sid, reply, who)
             job["busy"] = False
             ev = {"t": "done", "text": reply, "error": who == "App", "note": who == "Note"}
@@ -3658,38 +4287,50 @@ class Api:
             _log("job_stop failed: " + repr(exc))
             return False
 
-    def _ask_local(self, text, images, job=None, force_no_think=False) -> str:
+    def _ask_local(self, text, images, job=None, force_no_think=False, spec=None, box=None, who="Qwen") -> str:
         """Run the local assistant (agent.py). Failures come back as text starting with 'Error: '.
         Streams its step lines into the job, never runs longer than LOCAL_TIMEOUT, and only one local task
-        runs at a time (others wait, and say so)."""
+        runs at a time (others wait, and say so).
+        spec = another picked model to run there (Ollama or OpenRouter); box gets what it said: texts, final, fail, opened."""
+        box = {} if box is None else box
+        texts = box.setdefault("texts", [])
+        limit = 2 * LOCAL_TIMEOUT if spec else LOCAL_TIMEOUT
+        online = bool(spec) and spec.get("provider") == "openrouter"   # does not use this PC's graphics card: never waits
         img_dir, img_args, got_lock = None, [], False
         try:
             if images:
                 img_dir = tempfile.mkdtemp(prefix="aura_img_")
                 for path in _save_pictures(images, Path(img_dir)):
                     img_args += ["--image", path]
-                text = ("Look ONLY at the attached picture(s) and answer about them. Do not reuse any earlier answer or "
+                text = text if spec else ("Look ONLY at the attached picture(s) and answer about them. Do not reuse any earlier answer or "
                         "description; describe what this picture itself shows. " + (text.strip() or "Describe this picture."))
-            if len(text) > MAX_ARG_CHARS:
+            if len(text) > MAX_ARG_CHARS and not spec:
                 return "Error: That message is too long for this mode. Please shorten it, or use Atlas mode."
-            if not self._local_lock.acquire(blocking=False):
+            if not online and not self._local_lock.acquire(blocking=False):
                 self._job_event(job, {"t": "phase", "kind": "wait"})
                 waited = time.time()
                 while not self._local_lock.acquire(timeout=0.5):
                     if job and job["stopped"]:
                         return "Stopped."
-                    if time.time() - waited > LOCAL_TIMEOUT:
+                    if time.time() - waited > 2 * LOCAL_TIMEOUT:
                         return "Error: Atlas's local helper is still busy with another chat. Please try again later."
                 self._job_event(job, {"t": "phase", "kind": "look" if images else "think"})
-            got_lock = True
+            got_lock = not online
             if job and job["stopped"]:
                 return "Stopped."
             env = _clean_env("off" if force_no_think else None)
-            env.update(AURA_PROGRESS="1", AGENT_DEADLINE=str(LOCAL_DEADLINE), PYTHONUNBUFFERED="1")
+            env.update(AURA_PROGRESS="1", AGENT_DEADLINE=str(limit - 60), PYTHONUNBUFFERED="1")
             if job and job.get("own"):
                 env["AURA_OWN"] = "1"
+                env["AGENT_NOTE"] = _agent_note(job.get("sid")) + _incog_note(job.get("sid"))
             if job and job.get("sid"):
                 env["AURA_UNDO_PTR"] = str(_undo_ptr(job["sid"]))
+                env["ATLAS_CHAT"] = str(job["sid"])   # open_preview.py tells the window which chat asked
+                if _incog_note(job["sid"]):
+                    env["ATLAS_PRIVATE"] = "1"
+                env["ATLAS_LAST_SITE"] = self._chat_site(job["sid"]) or ""
+            if job and (spec or job.get("own")):
+                job["said"] = ([], who)   # kept when you press Stop
 
             def on_line(line):
                 if line.startswith(PROGRESS_PREFIX):
@@ -3697,12 +4338,30 @@ class Api:
                         ev = json.loads(line[len(PROGRESS_PREFIX):])
                     except ValueError:
                         return
-                    if isinstance(ev, dict) and (ev.get("t") in ("step", "phase", "result") or ev.get("own") or ev.get("t") == "think"):
-                        if ev.get("t") in ("think", "tool"):
-                            with job["lock"]:
-                                live_state.apply(job["live"], ev)
-                                live_state.push(job["events"], ev)
-                            return
+                    if not isinstance(ev, dict):
+                        return
+                    t = ev.get("t")
+                    if t in ("final", "fail"):
+                        box[t] = str(ev.get("text") or "")
+                        return
+                    if t == "text":
+                        if box.pop("new_text", False) or not texts:   # the first words since its last tool
+                            texts.append("")
+                        texts[-1] = str(ev.get("text") or "")
+                        if job and job.get("said"):
+                            job["said"][0][:] = ["\n\n".join(texts)]
+                    elif t in ("tool", "step"):
+                        box["new_text"] = True
+                        box["tool"] = (ev.get("own") or [""])[0]
+                    elif t == "result" and box.get("tool") == "open_preview" and str(ev.get("out") or "").startswith("Opened"):
+                        box["opened"] = True
+                    if not job:
+                        return
+                    if t in ("think", "tool", "text"):
+                        with job["lock"]:
+                            live_state.apply(job["live"], ev)
+                            live_state.push(job["events"], ev)
+                    elif t in ("step", "phase", "result", "failed"):
                         self._job_event(job, ev)
 
             def on_start(proc):
@@ -3712,15 +4371,16 @@ class Api:
                         _kill_tree(proc)
 
             out, err, code, reason = no_window.run_capture(
-                [CHILD_PY, str(ROOT / "agent.py"), text] + img_args, LOCAL_TIMEOUT, cwd=str(ROOT), env=env,
-                on_line=on_line if job else None, on_start=on_start,
+                [CHILD_PY, str(AGENT_PY)] + (["--spec"] if spec else [text]) + img_args, limit, cwd=str(ROOT), env=env,
+                input_text=json.dumps(dict(spec, text=text)) if spec else None,
+                on_line=on_line if job or spec else None, on_start=on_start,
                 should_stop=(lambda: job["stopped"]) if job else None)
             if reason == "stopped":
                 return "Stopped."
             if reason == "timeout":
-                _log("agent.py stopped after {} s".format(LOCAL_TIMEOUT))
+                _log("agent.py stopped after {} s".format(limit))
                 return ("Error: Atlas got no answer within {} minutes, so it stopped. The helper PC may be busy; "
-                        "try again, or try a smaller request.".format(LOCAL_TIMEOUT // 60))
+                        "try again, or try a smaller request.".format(limit // 60))
             out = "\n".join(ln for ln in (out or "").splitlines()
                             if not STEP_LINE.match(ln) and not ln.startswith(PROGRESS_PREFIX)).strip()
             if not out:
@@ -3732,7 +4392,9 @@ class Api:
                     _log("agent.py exited with code {} and no output".format(code))
                     return "Error: " + TRY_AGAIN
                 return "Done."
-            return _friendly(out[-6000:])
+            if job and job.get("own") and not code:   # Qwen as itself: its real name stays, a page it wrote is shown
+                return self._page_reply(out, box, job)
+            return _friendly(out[-6000:]) if code else mask_self(out)
         except Exception as exc:
             _log("agent.py failed: " + repr(exc))
             return "Error: Atlas's local helper could not start."
@@ -3767,6 +4429,8 @@ class Api:
 
     # ---- updates ----
     def check_update(self) -> dict:
+        if TUNER:
+            return {"status": "The Tuner updates itself when you close and reopen it.", "newer": False}
         try:
             cfg = _update_config()
             repo = cfg.get("repo", "")
@@ -3832,7 +4496,7 @@ class Api:
             cached = getattr(self, "_rem_cache", None)
             if cached and cached[0] == (repo, ref) and ref != branch:
                 return cached[1]  # nothing new on GitHub since the last look: no second request
-            url = "https://raw.githubusercontent.com/{}/{}/reminder.json?t={}".format(repo, ref, int(time.time()))
+            url = "https://raw.githubusercontent.com/{}/{}/{}?t={}".format(repo, ref, cfg.get("note", "reminder.json"), int(time.time()))
             hdrs = {"Cache-Control": "no-cache"}
             if cfg.get("token"):
                 hdrs["Authorization"] = "token " + cfg["token"]
@@ -4021,6 +4685,11 @@ class Api:
         except Exception as exc:
             _log("closing windows before restart: " + repr(exc))
 
+    def chat_changes(self, sid) -> list:
+        """What each turn of this chat changed (for the changes view under its answers)."""
+        sid = str(sid or "")
+        return undo_journal.chat_turns(UNDO_DIR / sid) if sid.isalnum() else []
+
     def undo_turn(self, sid, turn="") -> dict:
         """Put back the files one turn changed (turn "" = the newest turn that changed files)."""
         try:
@@ -4135,7 +4804,7 @@ class Api:
         with self._chats_lock:
             st = self._chats.get(sid)
             if st and st["proc"].poll() is None:
-                if (st.get("model") == model and st.get("think") == level and st.get("plain") == plain) or st.get("busy") or st.get("bg"):
+                if (st.get("model") == model and st.get("think") == level and st.get("plain") == plain and st.get("agent") == _read_text(_side_file(sid, ".agent"))) or st.get("busy") or st.get("bg"):
                     # (a background job still runs in it: never restart, that would kill the job)
                     return st
                 _kill_tree(st["proc"])  # the mode or Thinking level changed: restart it (the same conversation is resumed)
@@ -4146,25 +4815,30 @@ class Api:
                 return None
             cmd = ([exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                     "--verbose", "--include-partial-messages", "--permission-mode", "bypassPermissions",
-                    "--model", model, "--append-system-prompt", _persona(mode),
+                    "--model", model, "--append-system-prompt", _persona(mode) + _agent_note(sid) + _incog_note(sid),
                     "--disallowedTools", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
                     "--settings", UNDO_SETTINGS]
                    + _effort_args(level) + _claude_session(sid))
             penv = _clean_env(level)
-            if plain and not self._plain_basic:   # the model as itself: no project notes, no project hooks, real thinking
+            penv["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1"   # its own to-do tools (off by default in this mode); the status tray shows the plan
+            if TUNER:   # the Tuner = this terminal: CLAUDE.md + the same auto-memory, but no project hooks (they type /clear into windows)
+                cmd += ["--setting-sources", "user", "--thinking-display", "summarized"]
+            elif plain and not self._plain_basic:   # the model as itself: no project notes, no project hooks, real thinking
                 cmd += ["--setting-sources", "user", "--thinking-display", "summarized"]
                 penv.update(CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
             penv["AURA_UNDO_PTR"] = str(_undo_ptr(sid))
+            penv["ATLAS_CHAT"] = str(sid)   # open_preview.py tells the window which chat asked
             try:
                 proc = subprocess.Popen(
-                    cmd, cwd=str(ROOT), env=penv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    cmd, cwd=str(WORK_DIR), env=penv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **_hidden())
             except OSError as exc:
                 _log("could not start chat process: " + repr(exc))
                 return None
             st = {"proc": proc, "events": [], "live": [], "lock": threading.Lock(), "stopped": False,
                   "busy": False, "last": time.time(), "started": time.time(), "phase": "think", "mode": mode,
-                  "tr": Translator(own=plain), "noise": [], "think": level, "model": model, "plain": plain}
+                  "tr": Translator(own=plain), "noise": [], "think": level, "model": model, "plain": plain,
+                  "agent": _read_text(_side_file(sid, ".agent"))}
             self._chats[sid] = st
             if not self._reaper_on:
                 self._reaper_on = True
@@ -4199,8 +4873,45 @@ class Api:
             for b in (obj.get("message") or {}).get("content") or []:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id"):
                     inp = b.get("input")
-                    if isinstance(inp, dict) and inp.get("run_in_background") is True:
+                    inp = inp if isinstance(inp, dict) else {}
+                    name = str(b.get("name") or "")
+                    if inp.get("run_in_background") is True:
                         bg[b["id"]] = time.time()
+                        st.setdefault("bg_info", {})[b["id"]] = {"t": time.time(), "cmd": str(inp.get("command") or ""),
+                                                                 "label": str(inp.get("description") or inp.get("command") or "")[:120]}
+                    if name in ("Task", "Agent"):   # a helper agent (the status tray shows it)
+                        st.setdefault("agents", {})[b["id"]] = {"t": time.time(), "done": False, "bg": inp.get("run_in_background") is True,
+                                                                "label": str(inp.get("description") or inp.get("subagent_type") or "Helper")[:120]}
+                    if name == "TaskCreate":   # newer to-do tools: one item per call, numbered by Claude
+                        st.setdefault("task_new", {})[b["id"]] = {"text": str(inp.get("subject") or "")[:160],
+                                                                 "doing": str(inp.get("activeForm") or "")[:160], "status": "pending"}
+                    if name == "TaskUpdate" and str(inp.get("taskId") or "") in (st.get("tasks") or {}):
+                        tk = st["tasks"][str(inp["taskId"])]
+                        if inp.get("status") == "deleted":
+                            st["tasks"].pop(str(inp["taskId"]))
+                        elif inp.get("status"):
+                            tk["status"] = str(inp["status"])
+                        if inp.get("subject"):
+                            tk["text"] = str(inp["subject"])[:160]
+                        if inp.get("activeForm"):
+                            tk["doing"] = str(inp["activeForm"])[:160]
+                        st["todos"] = list(st["tasks"].values())
+                    if name == "TodoWrite" and isinstance(inp.get("todos"), list):   # the model's plan (the status tray shows it)
+                        st["todos"] = [{"text": str(t.get("content") or "")[:160], "doing": str(t.get("activeForm") or "")[:160],
+                                        "status": str(t.get("status") or "pending")} for t in inp["todos"] if isinstance(t, dict)][:30]
+        elif typ == "user" and (st.get("agents") or st.get("task_new")):   # a helper agent that answered is done; a to-do item got its number
+            for b in (obj.get("message") or {}).get("content") or []:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and str(b.get("tool_use_id") or "") in (st.get("task_new") or {}):
+                    item = st["task_new"].pop(str(b["tool_use_id"]))
+                    m = _TASK_NO_RE.search(json.dumps(b.get("content")))
+                    tasks = st.setdefault("tasks", {})
+                    tasks[m.group(1) if m else str(len(tasks) + 1)] = item
+                    st["todos"] = list(tasks.values())
+                    continue
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    ag = (st.get("agents") or {}).get(str(b.get("tool_use_id") or ""))
+                    if ag and not ag.get("bg"):
+                        ag["done"] = True
         ended = []
         if sub == "background_tasks_changed":          # the full list of running jobs (also sent when one STARTS)
             if obj.get("tasks") == [] and bg:
@@ -4213,6 +4924,9 @@ class Api:
             ids = TASK_ID_RE.findall(line)
             ended.extend(ids or [""] * line.count("<task-notification>"))
         for tid in ended:
+            ag = (st.get("agents") or {}).get(tid)
+            if ag:
+                ag["done"] = True
             if tid and tid in done:
                 continue
             if tid:
@@ -4444,6 +5158,12 @@ class Api:
                 return
             self._handoff_busy.add(sid)
         try:
+            if self.is_incognito(sid):   # no summary and no second transcript of an incognito chat
+                return
+            with self._chats_lock:
+                st = self._chats.get(sid)
+            if st and (st.get("bg") or st.get("auto")):   # a background job still runs in this chat: it would be stopped too
+                return
             limit = int(os.environ.get("AUTOCLEAR_TOKENS", "100000"))
             f = _side_file(sid, ".claude")
             saved = _read_text(f)
@@ -4471,7 +5191,7 @@ class Api:
                 return
             with self._chats_lock:
                 st = self._chats.get(sid)
-            if st and st.get("busy"):  # a new turn started meanwhile; do not cut it off
+            if st and (st.get("busy") or st.get("bg") or st.get("auto")):  # new work started meanwhile; do not cut it off
                 return
             _side_file(sid, ".summary").write_text(summary, encoding="utf-8")
             self._stop_chat(sid)
@@ -4541,6 +5261,8 @@ class Api:
 
     def chat_send(self, sid, text, images=None, mode="claude", now=False) -> dict:
         sid = str(sid)
+        if TUNER:
+            mode = "opus"   # the Tuner is always Claude Opus 5.6 working on the real Atlas
         if now:
             self._make_room(sid)
         with self._jobs_lock:
@@ -4673,12 +5395,17 @@ class Api:
             return False
 
     # What the page must still know after a restart (its own browser storage is wiped every time): model per chat, folded work
-    _UI_KEYS = ("modes", "work")
+    _UI_KEYS = ("modes", "work", "who")
 
     def ui_get(self, key) -> dict:
         try:
             if key in self._UI_KEYS:
                 v = json.loads(_read_text(CHATS_DIR / "_ui" / (key + ".json")) or "{}")
+                if key == "work" and isinstance(v, dict):   # work steps of chats that are gone are not kept
+                    left = {k: x for k, x in v.items() if (CHATS_DIR / (k + ".json")).exists() and not self.is_incognito(k)}
+                    if len(left) != len(v):
+                        v = left
+                        self.ui_set("work", v)
                 return v if isinstance(v, dict) else {}
         except Exception as exc:
             _log("ui_get failed: " + repr(exc))
@@ -4709,6 +5436,8 @@ class Api:
 
     def _shutdown(self):
         """The window closed: stop every helper this app started."""
+        if self._engine:
+            self._engine.stop()
         with self._chats_lock:
             sids = list(self._chats)
         closed = "Atlas was closed before this answer was finished."
@@ -4730,9 +5459,11 @@ class Api:
             with job["lock"]:
                 if job.get("busy"):
                     job["closed"] = True
+                    self._save_said(sid, job)
                     self._save_answer(sid, closed, "Note")
             self._stop_job(sid, quiet=True)
         self.term_restart()
+        self._purge_incog()   # incognito chats never outlive Atlas
         with self._srv_lock:  # website previews: free their ports
             servers, self._servers = list(self._servers.values()), {}
         srv, self._ctl_srv = self._ctl_srv, None
@@ -4805,13 +5536,19 @@ class Api:
                 return {"ok": False, "error": "That file is not available."}
             if f.stat().st_size > 2_000_000:
                 return {"ok": False, "error": "That file is too big to edit here."}
-            return {"ok": True, "text": f.read_text(encoding="utf-8", errors="replace"), "mtime": f.stat().st_mtime}
+            mtime = f.stat().st_mtime
+            try:
+                text = f.read_bytes().decode("utf-8-sig")
+            except UnicodeDecodeError:   # saving it back would damage its special letters
+                return {"ok": False, "error": "This file uses an old text format, so it cannot be edited here."}
+            return {"ok": True, "text": text, "mtime": mtime}
         except Exception as exc:
             _log("site_read failed: " + repr(exc))
             return {"ok": False, "error": "Could not read the file."}
 
-    def site_write(self, site_path, rel, text) -> dict:
-        """Save an edit made in the preview's Code view (the old version is kept in logs/edit_backups)."""
+    def site_write(self, site_path, rel, text, mtime=None) -> dict:
+        """Save an edit made in the preview's Code view (the old version is kept in logs/edit_backups).
+        mtime = the file's time when it was opened: a file changed since then is not overwritten ({"changed": True})."""
         try:
             f = self._site_file(site_path, rel)
             if f is None or not f.is_file():
@@ -4825,7 +5562,19 @@ class Api:
                 shutil.copy2(f, bdir / (time.strftime("%Y%m%d-%H%M%S-") + f.name))
             except OSError:
                 pass
-            f.write_text(text, encoding="utf-8", newline="")
+            if mtime is not None and abs(f.stat().st_mtime - float(mtime)) > 0.001:
+                return {"ok": False, "changed": True, "error": "The file was changed while you were editing."}
+            old = f.read_bytes()
+            text = text.replace("\r\n", "\n")
+            if old.count(b"\r\n") * 2 > old.count(b"\n"):   # keep the file's own line endings (the page only knows \n)
+                text = text.replace("\n", "\r\n")
+            data = (b"\xef\xbb\xbf" if old.startswith(b"\xef\xbb\xbf") else b"") + text.encode("utf-8")
+            tmp = f.with_name(f.name + ".atlas-tmp")
+            try:
+                tmp.write_bytes(data)
+                os.replace(tmp, f)   # never a half-written file
+            finally:
+                _unlink(tmp)
             return {"ok": True, "mtime": f.stat().st_mtime}
         except Exception as exc:
             _log("site_write failed: " + repr(exc))
@@ -4870,6 +5619,8 @@ class Api:
             if not p.is_file() or Path.home().resolve() not in p.parents:
                 return {"status": "That file is not available."}
             if p.suffix.lower() in (".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".txt", ".md", ".json"):
+                if p.suffix.lower() in (".html", ".htm"):
+                    _note_opened(p)
                 return {"status": "show", "url": _media_url(p)}
             os.startfile(str(p))
             return {"status": "Opened."}
@@ -4978,7 +5729,7 @@ class Api:
 
     def open_claude(self) -> dict:
         try:
-            subprocess.Popen(["claude"], cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            subprocess.Popen(["claude"], cwd=str(WORK_DIR), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             return {"status": "Opened."}
         except Exception as exc:
             _log("open_claude failed: " + repr(exc))
@@ -4991,6 +5742,8 @@ class Api:
 def _app_id() -> str:
     """Taskbar identity. Each look has its own, so the professional app never borrows the cyberpunk app's icon.
     The same ids are used by make_shortcut.ps1, so a shortcut and its running window group under one icon."""
+    if TUNER:
+        return "Aura.App.Tuner"   # its own taskbar button, never stacked with the real Atlas
     return "Aura.App.Pro" if _theme() == "hermes" else "Aura.App"
 
 
@@ -5630,16 +6383,99 @@ def _reveal_window(hwnd, force=True) -> None:
         _log("reveal failed: " + repr(exc))
 
 
+def _popup_in(win, hwnd, main_hwnd=None) -> None:
+    """Show a hidden extra window centred over Atlas (real screen pixels, any monitor and scaling)
+    with a short fade + rise (about 0.2 s), like a dialog opening."""
+    try:
+        import ctypes.wintypes as wt
+        from System import Action
+        form = win.native
+        u = _user32()
+        rc = wt.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(rc))
+        x, y = rc.left, rc.top
+        pw, ph = rc.right - rc.left, rc.bottom - rc.top
+        if main_hwnd and not u.IsIconic(main_hwnd):
+            m = wt.RECT()
+            if u.GetWindowRect(main_hwnd, ctypes.byref(m)) and m.right - m.left > 200:
+                x, y = (m.left + m.right - pw) // 2, (m.top + m.bottom - ph) // 2
+                class _MI(ctypes.Structure):
+                    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+                mi = _MI(); mi.cbSize = ctypes.sizeof(_MI)
+                mon = u.MonitorFromWindow(main_hwnd, 2)   # MONITOR_DEFAULTTONEAREST
+                if mon and u.GetMonitorInfoW(mon, ctypes.byref(mi)):   # keep it fully on that screen
+                    wa = mi.rcWork
+                    x = max(wa.left, min(x, wa.right - pw))
+                    y = max(wa.top, min(y, wa.bottom - ph))
+                u.SetWindowPos(hwnd, 0, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)   # a move to another monitor may rescale it:
+                u.GetWindowRect(hwnd, ctypes.byref(rc))                         # measure again and centre with the new size
+                pw, ph = rc.right - rc.left, rc.bottom - rc.top
+                x, y = (m.left + m.right - pw) // 2, (m.top + m.bottom - ph) // 2
+        form.Invoke(Action(lambda: setattr(form, "Opacity", 0.0)))
+        u.SetWindowPos(hwnd, 0, x, y + 16, 0, 0, 0x0001 | 0x0004 | 0x0010)   # NOSIZE | NOZORDER | NOACTIVATE
+        win.show()
+        n = 12
+        for i in range(1, n + 1):
+            t = i / n
+            e = 1 - (1 - t) ** 3                     # ease-out
+            form.Invoke(Action(lambda v=e: setattr(form, "Opacity", v)))
+            u.SetWindowPos(hwnd, 0, x, y + round(16 * (1 - e)), 0, 0, 0x0001 | 0x0004 | 0x0010)
+            time.sleep(0.016)
+        form.Invoke(Action(lambda: setattr(form, "Opacity", 1.0)))
+    except Exception as exc:
+        _log("popup animation failed: " + repr(exc))
+        try:
+            win.show()
+        except Exception:
+            pass
+
+
+def _icon_for_popup(win, title: str, main_hwnd=None) -> None:
+    """Give a small extra Atlas window (e.g. "Connect Notion") the Atlas icon and taskbar identity, not Python's."""
+    try:
+        icon = _fresh_icon(ROOT / "app" / ("aura_tuner_blue.ico" if TUNER else "aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico"))
+        hwnd = _wait_for_window(title, 80, 0.15)
+        if not hwnd:
+            win.show()   # never leave it hidden
+            return
+        u = _user32()
+        try:
+            _set_window_app_id(hwnd, icon)
+        except Exception:
+            pass
+        big = u.LoadImageW(None, str(icon), 1, 256, 256, 0x10)
+        small = u.LoadImageW(None, str(icon), 1, 32, 32, 0x10)
+        u.SendMessageW(hwnd, 0x80, 1, big or 0)
+        u.SendMessageW(hwnd, 0x80, 0, small or 0)
+        try:   # the window frame's own icon (title bar)
+            from System import Action
+            from System.Drawing import Icon
+            form = win.native
+            ico = Icon(str(icon))
+            form.Invoke(Action(lambda: setattr(form, "Icon", ico)))
+        except Exception:
+            pass
+        _popup_in(win, hwnd, main_hwnd)
+    except Exception as exc:
+        _log("popup icon failed: " + repr(exc))
+        try:
+            win.show()
+        except Exception:
+            pass
+
+
 def _set_window_icon() -> None:
     """Give the window and taskbar the Atlas icon and drop the native title bar (Windows only)."""
     try:
         u = _user32()
-        icon = ROOT / "app" / ("aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico")  # each look has its own icon
+        icon = ROOT / "app" / ("aura_tuner_blue.ico" if TUNER else "aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico")  # each look has its own icon
         custom = os.environ.get("AURA_ICON", "")  # a launcher can name its own icon file (inside the app folder)
         if custom and (ROOT / "app" / Path(custom).name).exists():
             icon = ROOT / "app" / Path(custom).name
         if not icon.exists():
             icon = ROOT / "app" / "icon.ico"
+        icon = _fresh_icon(icon)   # a new picture always gets a new file name: Windows never shows a cached old one
+        threading.Thread(target=_shortcut_icons, args=(icon,), daemon=True).start()
         hwnd = _wait_for_window("Atlas", 240, 0.25)  # a slow first start can take a while
         if not hwnd:
             _log("icon: window not found")
@@ -5780,7 +6616,7 @@ def _install_extras() -> None:
     """Quietly install the packages newer features need (once a day at most, only into this app's own .venv): the video
     packages, the graphics-card speech libraries on PCs with an NVIDIA card, and a weekly yt-dlp refresh (sites change)."""
     try:
-        if Path(CHILD_PY).parent.parent.name != ".venv" or CLOUD_ONLY:   # cloud copy: no video/voice parts (GBs)
+        if Path(CHILD_PY).parent.parent.name != ".venv" or CLOUD_ONLY or TUNER:   # cloud copy: no video/voice parts (GBs)
             return
         time.sleep(EXTRAS_DELAY)   # let the window open first: this check is heavy and nothing waits for it
         wanted = list(EXTRA_PACKAGES) + (list(GPU_PACKAGES) if shutil.which("nvidia-smi") else [])
@@ -5812,6 +6648,9 @@ def _use_bundled_claude() -> None:
     try:
         if (ROOT / "bin" / "claude.exe").exists():
             os.environ["PATH"] = str(ROOT / "bin") + os.pathsep + os.environ.get("PATH", "")
+        home_bin = Path.home() / ".local" / "bin"   # where Claude's own installer puts it; Windows does not always look there
+        if not shutil.which("claude") and (home_bin / "claude.exe").exists():
+            os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(home_bin)
         tok = ROOT / "claude_token.txt"
         if tok.exists() and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
             key = tok.read_text(encoding="utf-8-sig").strip()
@@ -5830,6 +6669,47 @@ def _read_ollama_url() -> None:
             _log("local helper address: " + url)
     except Exception as exc:
         _log("ollama_url.txt failed: " + repr(exc))
+
+
+def _start_engine():
+    """Atlas's own engine for local models. Not on copies without local models. When another PC does that work
+    (ollama_url.txt), models are searched here but downloaded to and run on that PC."""
+    if TUNER or CLOUD_ONLY or os.environ.get("ATLAS_ENGINE") == "off":
+        return None
+    if (ROOT / "ollama_url.txt").exists():
+        url = os.environ.get("OLLAMA_URL", "")
+        return remote_engine.RemoteEngine(url, ROOT / "remote_pc.json", log=_log) if url else None
+    try:
+        eng = local_engine.Engine(log=_log)
+
+        def use():
+            if eng.announce():
+                os.environ["OLLAMA_URL"] = eng.url
+        eng.on_ready = use
+        eng.start(ROOT / "logs" / "engine_addr.txt")
+        use()
+        return eng
+    except Exception as exc:
+        _log("engine did not start: " + repr(exc))
+        return None
+
+
+def _ui_port() -> int:
+    """The port of the page's own little web server. The real Atlas and the Tuner must never share one: the second
+    window would load the first one's (older) page. Fixed per app so saved settings (tied to the address) stay."""
+    import socket
+    want = 42011 if TUNER else 42001
+    for port in (want, 0):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", port))
+                got = s.getsockname()[1]
+            if port == 0:
+                _log("ui port %d is taken, using %d" % (want, got))
+            return got
+        except OSError:
+            continue
+    return 0
 
 
 def _theme() -> str:
@@ -5865,6 +6745,8 @@ _HOTKEY = {"name": ""}
 def _start_hotkey(api_obj) -> None:
     """Alt+Space from anywhere in Windows (Ctrl+Alt+Space if another program owns Alt+Space): Atlas comes to the
     front with the message box focused; pressing it again while Atlas is in front minimizes it."""
+    if TUNER:   # the keys belong to the real Atlas
+        return
     def run():
         from ctypes import wintypes
         u = ctypes.windll.user32
@@ -5889,7 +6771,7 @@ def _start_hotkey(api_obj) -> None:
 
 # ---- "work is done" notifications (Windows toast, like Claude's desktop app) ----
 OPEN_CHAT_FILE = LOG_FILE.parent / "open_chat.txt"   # a clicked notification leaves the chat id here
-TOAST_SCHEME = "atlas-open"
+TOAST_SCHEME = "atlas-tuner-open" if TUNER else "atlas-open"   # each copy opens its own notifications
 _TOAST_PS = r"""
 $ErrorActionPreference = 'Stop'
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
@@ -5912,9 +6794,46 @@ def _toast_id() -> str:
     return _app_id() + ".notify2"
 
 
+def _fresh_icon(icon: Path) -> Path:
+    """A copy of the icon whose file name carries a fingerprint of the picture (logs/icons/<name>_<hash>.ico).
+    Windows caches icons by file path (taskbar, desktop, notifications), so a changed picture under the same name
+    keeps showing the old one; with the fingerprint every new picture is a new path."""
+    try:
+        import hashlib
+        data = icon.read_bytes()
+        out = ROOT / "logs" / "icons" / (icon.stem + "_" + hashlib.md5(data).hexdigest()[:8] + icon.suffix)
+        if not out.exists():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+        return out
+    except Exception as exc:
+        _log("icon copy failed: " + repr(exc))
+        return icon
+
+
+def _shortcut_icons(icon: Path) -> None:
+    """Point this app's own desktop shortcuts at the current icon file (only shortcuts that already use
+    an Atlas icon and open this copy of Atlas, never another one on the same PC)."""
+    try:
+        names = ("Atlas Tuner.lnk", "Atlas Tuning.lnk") if TUNER else ("Atlas.lnk",)
+        desk = Path(os.environ.get("USERPROFILE") or Path.home()) / "Desktop"
+        todo = [str(desk / n) for n in names if (desk / n).exists()]
+        if not todo:
+            return
+        q = lambda x: "'" + str(x).replace("'", "''") + "'"
+        ps = ("$w=New-Object -ComObject WScript.Shell; $ico=" + q(icon) + "; foreach($p in @(" + ",".join(q(t) for t in todo) + ")){ "
+              "$s=$w.CreateShortcut($p); $cur=($s.IconLocation -split ',')[0]; "
+              "$mine=" + ("$true" if TUNER else "$s.TargetPath.StartsWith(" + q(str(ROOT) + os.sep) + ", 'OrdinalIgnoreCase')") + "; "
+              "if($mine -and (Split-Path $cur -Leaf) -like 'aura_*' -and $cur -ne $ico){ $s.IconLocation=$ico+',0'; $s.Save() } }")
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=30, **no_window.hidden())
+    except Exception as exc:
+        _log("shortcut icon update failed: " + repr(exc))
+
+
 def _toast_icon() -> Path:
     """PNG copy of the app icon (same picture as the taskbar), for the notification."""
-    ico = ROOT / "app" / ("aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico")
+    ico = ROOT / "app" / ("aura_tuner_blue.ico" if TUNER else "aura_pro3.ico" if _theme() == "hermes" else "aura_icon4.ico")
+    ico = _fresh_icon(ico)
     png = ROOT / "logs" / ("toast_" + ico.stem + ".png")
     try:
         from PIL import Image
@@ -5943,7 +6862,7 @@ def _register_toast_identity() -> None:
             winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "URL:Atlas chat")
             winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\" + TOAST_SCHEME + "\\shell\\open\\command") as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, '"{}" "{}" --open-chat "%1"'.format(exe, ROOT / "app" / "app.py"))
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, '"{}" "{}"{} --open-chat "%1"'.format(exe, ROOT / "app" / "app.py", " --tuner" if TUNER else ""))
     except Exception as exc:
         _log("notification setup failed: " + repr(exc))
 
@@ -5984,10 +6903,28 @@ def _already_running() -> bool:
         k.CreateMutexW.restype = ctypes.c_void_p
         name = "Local\\AuraApp_" +hashlib.md5((str(ROOT).lower() + "|" + _theme()).encode("utf-8")).hexdigest()[:16]
         _instance_lock = k.CreateMutexW(None, False, name)
+        pid_file = LOG_FILE.parent / "window.pid"
         if ctypes.GetLastError() != 183:  # 183 = the mutex existed already
+            try:
+                pid_file.parent.mkdir(parents=True, exist_ok=True)
+                pid_file.write_text(str(os.getpid()), encoding="utf-8")
+            except OSError:
+                pass
             return False
         u = ctypes.windll.user32
-        hwnd = u.FindWindowW(None, "Atlas")
+        u.FindWindowExW.restype = ctypes.c_void_p
+        u.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+        for fn in (u.IsIconic, u.SetForegroundWindow):
+            fn.argtypes = [ctypes.c_void_p]
+        u.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        want, hwnd, pid = _read_text(pid_file).strip(), None, ctypes.c_ulong()
+        while True:   # the Tuner's window is called "Atlas" too: take the one of this copy
+            hwnd = u.FindWindowExW(None, hwnd, None, "Atlas")
+            if not hwnd:
+                break
+            u.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
+            if not want or str(pid.value) == want:
+                break
         if hwnd:
             if u.IsIconic(hwnd):
                 u.ShowWindow(hwnd, 9)  # restore a minimized window
@@ -6037,12 +6974,13 @@ def main() -> None:
     except Exception as exc:
         _log("control server failed: " + repr(exc))
 
+    api_obj._engine = _start_engine()
     _start_hotkey(api_obj)
     threading.Thread(target=api_obj._scheduler, daemon=True).start()
     threading.Thread(target=_register_toast_identity, daemon=True).start()
     threading.Thread(target=api_obj._open_chat_watch, daemon=True).start()
     api_obj._main_win = webview.create_window(
-        "Atlas",
+        "Atlas",   # the code finds its own window by this title (the Tuner shows its name in the page instead)
         url=str(ROOT / "app" / ("web_hermes" if _theme() == "hermes" else "web") / "index.html"),
         js_api=api_obj,
         width=width,
@@ -6055,10 +6993,12 @@ def main() -> None:
     )
     try:
         # a saved (not private) browser profile: settings, theme, effort, panel sizes... survive a restart
-        store = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Atlas" / "webview"
+        store = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / ("Atlas Tuner" if TUNER else "Atlas") / "webview"
         try:
             store.mkdir(parents=True, exist_ok=True)
-            webview.start(_set_window_icon, private_mode=False, storage_path=str(store))
+            for cache in ("Cache", "Code Cache", "GPUCache"):   # old copies of Atlas's own page must never outlive an update (settings stay)
+                shutil.rmtree(store / "EBWebView" / "Default" / cache, ignore_errors=True)
+            webview.start(_set_window_icon, private_mode=False, storage_path=str(store), http_port=_ui_port())
         except TypeError:   # an older pywebview without these options
             webview.start(_set_window_icon)
     finally:
