@@ -270,6 +270,8 @@ if OWN:  # itself: no Atlas name and no forced reply style, only what it needs t
         "JavaScript) inside a single ```html code block: Atlas saves it and opens it in the preview by itself. To show a page again, "
         "use open_preview; do not write it again. Now it is " + time.strftime("%A %Y-%m-%d %H:%M") + ".")
 if IN_AURA:
+    import atlas_facts
+    SYSTEM += " " + atlas_facts.text()
     SYSTEM += (" To compare amounts (folder sizes, prices, scores, times) you can write a fenced block ```bars: first line a short title, then one \"Label | 12 GB\" line each. Atlas draws it as bars.")
     if not OWN:
         SYSTEM += " " + AURA_RULES

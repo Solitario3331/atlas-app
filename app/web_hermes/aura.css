@@ -3102,7 +3102,6 @@ body.ag-open #railChat.on { color: var(--dim); background: none; }
 @media (max-width: 900px) { .ag-sheet { grid-template-columns: 1fr; } .ag-sleft { min-height: 420px; } }
 
 /* Settings > Local models: download progress */
-.lm-bar { display: block; height: 3px; margin-top: 7px; width: 220px; max-width: 100%; border-radius: 3px; background: linear-gradient(var(--acc), var(--acc)) 0 0 / var(--p) 100% no-repeat, var(--line2); }
 .lm-h { margin: 12px 0 2px; font-size: 12px; color: var(--dim); }
 /* ---------- the work view, tidy: what it says is easy to read, the steps are quiet lines below it ---------- */
 .hw-body { gap: 0; }
@@ -3157,8 +3156,11 @@ body.ag-open #railChat.on { color: var(--dim); background: none; }
 .mlogo.mono { background: currentColor; -webkit-mask: center / contain no-repeat; mask: center / contain no-repeat; }
 .mlogo.letter { border-radius: 4px; background: var(--acc-soft); color: var(--acc-text); text-align: center; line-height: 15px; font-size: 9.5px; font-weight: 700; }
 .mlogo.letter::before { content: attr(data-l); }
+.mlogo.own { width: 19px; height: 19px; margin: 0 -2px; border-radius: 5px; background-image: url(appicon.png); background-size: cover; vertical-align: -4.5px; }
 .mode-item b .mlogo { margin-right: 8px; }
+.mode-item b .mlogo.own { margin-right: 6px; }
 #modeBtn .mlogo { margin-right: 3px; }
+#modeMenu .mode-item.compact b:has(+ small:empty) { flex: 0 1 auto; max-width: 100%; }   /* no maker behind the name: the name may use the room */
 .who-line { align-self: flex-start; display: flex; align-items: center; gap: 7px; margin: -4px 0 -18px; font-size: 12px; font-weight: 500; color: var(--mute); }
 
 /* ---------- drop a file anywhere on the chat ---------- */
@@ -3216,3 +3218,36 @@ body.drag #dropOver { display: grid; }
 #lightbox .lb-nav button { height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: #e8e8ee; font: inherit; font-weight: 600; cursor: pointer; }
 #lightbox .lb-nav button:hover { background: rgba(255, 255, 255, .14); }
 #lightbox .lb-hint.up { bottom: 66px; }
+
+/* a paste card above the typing box: the whole card is a button, so undo the small round "x" button style of #thumbs */
+#thumbs .th.paste .th.doc .paste-open { position: static; flex: 1; display: flex; align-items: center; justify-content: flex-start; gap: 10px; width: auto; min-width: 0; height: 100%; margin: 0; opacity: 1; border: 0; border-radius: 8px; background: none; color: var(--text); font-size: 13px; line-height: 1.25; }
+#thumbs .th.paste .th.doc .paste-open:hover { background: none; color: var(--text); }
+#thumbs .th.paste .th.doc .paste-x { opacity: 1; }
+
+/* model menu: any model, with Get */
+.mode-get { margin: 5px 0 2px; border-top: 1px solid var(--line); }
+.mode-get[hidden] { display: none; }
+.mg-title { padding: 13px 10px 5px; font-size: 10.5px; font-weight: 600; line-height: 1; letter-spacing: .07em; text-transform: uppercase; color: var(--dim); }
+.mg-row { display: flex; align-items: center; gap: 9px; min-height: 46px; padding: 5px 8px 5px 10px; border-radius: var(--r2); }
+.mg-row.no .mg-main, .mg-row.no .mlogo { opacity: .55; }
+.mg-main { flex: 1; min-width: 0; }
+.mg-main b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--hi); }
+.mg-main small { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.35; color: var(--mute); }
+.mg-good { color: var(--ok); } .mg-slow { color: #E0A84A; }
+:root[data-theme="light"] .mg-slow { color: #8A5A00; }
+@media (prefers-color-scheme: light) { :root[data-theme="auto"] .mg-slow { color: #8A5A00; } }
+.dl-btn, .set-btn.dl-btn { position: relative; flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; color: var(--mute); cursor: pointer; }
+.mg-row:hover .dl-btn, .set-row:hover .dl-btn, .dl-btn.on { color: var(--hi); }
+.dl-btn:hover, .set-btn.dl-btn:hover { background: var(--active); color: var(--hi); }
+.dl-btn:disabled { opacity: .5; cursor: default; }
+.dl-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.dl-btn rect { fill: currentColor; stroke: none; }
+.dl-btn .ring { position: absolute; inset: 0; width: 30px; height: 30px; transform: rotate(-90deg); stroke: var(--line2); stroke-width: 2.2; }
+.dl-btn .ring .p { stroke: var(--acc); stroke-linecap: butt; stroke-dasharray: var(--p) 100; }
+.dl-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.dl-btn:focus-visible, .mg-more:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.mg-more { display: block; width: calc(100% - 20px); height: 32px; margin: 6px 10px; border: 1px solid var(--line2); border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
+.mg-more:hover { background: var(--hover); color: var(--hi); }
+.mg-note { padding: 8px 10px; font-size: 12px; line-height: 1.45; color: var(--dim); }
+
+.mode-get.alone { margin-top: 0; border-top: 0; }

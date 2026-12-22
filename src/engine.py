@@ -442,6 +442,9 @@ def pick_files(siblings, vram, ram, weights=0) -> list:
     return best + [eye] if best and eye else best
 
 
+_UNCENSORED = re.compile(r"uncensor|abliterat|ablated|heretic|decensor|unfiltered|unrestricted|nsfw|erotic|lewd|jailbr", re.I)
+
+
 def nice_name(repo) -> str:
     """'bartowski/mistralai_Mistral-Small-3.2-GGUF' -> 'Mistral-Small-3.2'."""
     name = re.sub(r"[-_.]?(i1[-_.])?gg(uf|ml)$", "", repo.split("/")[-1], flags=re.I)
@@ -532,6 +535,7 @@ class Engine:
         self.srv, self.port = None, 0
         self.hub = {}            # models found on Hugging Face: "hf:maker/name" -> what to download
         self._knows = {}
+        self._lists, self._pages = {}, {}   # answers of Hugging Face, kept for a while: people type the same names again
         self.jobs = {}           # downloads: id -> {done, total, error, cancel, running}
         self._hw = None
         self._pack_lock = threading.Lock()   # two downloads may both need the engine files
@@ -955,7 +959,8 @@ class Engine:
         if not arch or not dll:
             return True   # not known yet
         if arch not in self._knows:
-            self._knows[arch] = b"\0" + arch.encode("utf-8", "replace") + b"\0" in dll.read_bytes()
+            # only the end is checked: the compiler lets "qwen2" share the text of "rwkv6qwen2", so nothing marks its start
+            self._knows[arch] = arch.encode("utf-8", "replace") + b"\0" in dll.read_bytes()
         return self._knows[arch]
 
     def _origins(self) -> dict:
@@ -968,46 +973,78 @@ class Engine:
                 continue
         return out
 
-    def search(self, text) -> dict:
-        """Chat models on Hugging Face for these words (or a pasted link), each with the version that suits this PC."""
-        text = str(text or "").strip()[:200]
-        link = re.search(r"(?:huggingface\.co/|hf\.co/|^)([\w.\-]+/[\w.\-]+)", text)
-        try:
-            if link:
-                repos = [link.group(1)]
-            else:
-                q = urllib.parse.urlencode([("search", text), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", "30")]
+    def _repos(self, text, need, uncensored) -> tuple:
+        """(chat models on Hugging Face for these words, most downloaded first; how many were left out; is that all)"""
+        for limit in (100, 400, 1000):
+            key = (text.lower(), limit)
+            hit = self._lists.get(key)
+            if not hit or time.time() - hit[0] > 600:
+                q = urllib.parse.urlencode([("search", text), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"), ("limit", str(limit))]
                                            + [("expand[]", x) for x in ("gguf", "gated", "pipeline_tag")])
-                repos, seen = [], set()
-                for m in _get_json(_API + "?" + q):
+                found, seen = [], set()
+                answer = _get_json(_API + "?" + q)
+                for m in answer:
                     chat = (m.get("gguf") or {}).get("chat_template") or m.get("pipeline_tag") in ("text-generation", "image-text-to-text")
                     name = nice_name(m["id"]).lower()
                     if chat and not m.get("gated") and name not in seen:   # the same model from several makers: the most used one
                         seen.add(name)
-                        repos.append(m["id"])
-            hw = self.hardware()
+                        found.append(m["id"])
+                if len(self._lists) > 60:
+                    self._lists.clear()
+                hit = self._lists[key] = (time.time(), found, len(answer) < limit)
+            repos = [r for r in hit[1] if uncensored or not _UNCENSORED.search(r)]
+            if len(repos) > need or hit[2]:
+                break
+        return repos, len(hit[1]) - len(repos), hit[2]
 
-            def look(repo):
-                try:
-                    d = _get_json(_API + "/" + repo + "?blobs=true")
-                    files = pick_files(d.get("siblings"), hw["vram"], hw["ram"], int((d.get("gguf") or {}).get("total") or 0))
-                    if not files or d.get("gated"):
-                        return None
-                    size, arch = sum(f[2] for f in files), str((d.get("gguf") or {}).get("architecture") or "")
-                    jid = "hf:" + d["id"]
-                    self.hub[jid] = {"id": jid, "label": nice_name(d["id"]), "repo": d["id"], "rev": d["sha"], "files": files}
-                    return {"id": jid, "label": nice_name(d["id"]).replace("-", " "), "maker": d["id"].split("/")[0], "size": size,
-                            "fit": fit_note(size, hw["vram"], hw["ram"]) if self._can_run(arch) else "new"}
-                except (OSError, ValueError, KeyError, TypeError) as exc:
-                    self.log("engine: %s: %r" % (repo, exc))
-                    return None
-            with ThreadPoolExecutor(6) as pool:
-                rows = [r for r in pool.map(look, repos[:12]) if r]
+    def _look(self, repo):
+        """What one model on Hugging Face would be on this PC (None = nothing Atlas can use)."""
+        hw = self.hardware()
+        try:
+            d = self._pages.get(repo)
+            if d is None:
+                d = _get_json(_API + "/" + repo + "?blobs=true")
+                if len(self._pages) > 600:
+                    self._pages.clear()
+                self._pages[repo] = d = {"id": d["id"], "sha": d["sha"], "gated": d.get("gated"), "siblings": d.get("siblings"),
+                                         "gguf": {k: (d.get("gguf") or {}).get(k) for k in ("total", "architecture")}}
+            files = pick_files(d.get("siblings"), hw["vram"], hw["ram"], int(d["gguf"].get("total") or 0))
+            if not files or d.get("gated"):
+                return None
+            size, arch, jid = sum(f[2] for f in files), str(d["gguf"].get("architecture") or ""), "hf:" + d["id"]
+            self.hub[jid] = {"id": jid, "label": nice_name(d["id"]), "repo": d["id"], "rev": d["sha"], "files": files}
+            return {"id": jid, "label": nice_name(d["id"]).replace("-", " "), "maker": d["id"].split("/")[0], "size": size,
+                    "fit": fit_note(size, hw["vram"], hw["ram"]) if self._can_run(arch) else "new"}
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.log("engine: %s: %r" % (repo, exc))
+            return None
+
+    def search(self, text, start=0, uncensored=False) -> dict:
+        """Chat models on Hugging Face for these words (or a pasted link), each with the version that suits this PC.
+        start = where to go on ("next" of the answer before); uncensored models only when wanted or asked for by name."""
+        text, start = str(text or "").strip()[:200], max(0, int(start or 0))
+        link = re.search(r"(?:huggingface\.co/|hf\.co/|^)([\w.\-]+/[\w.\-]+)", text)
+        rows, hidden, at, more = [], 0, start, False
+        try:
+            if link:
+                repos, done = [link.group(1)], True
+            else:
+                repos, hidden, done = self._repos(text, start + 24, uncensored or bool(_UNCENSORED.search(text)))
+            with ThreadPoolExecutor(12) as pool:
+                while at < len(repos) and at < start + 36 and sum(r["fit"] in ("good", "slow") for r in rows) < 6:
+                    rows += [r for r in pool.map(self._look, repos[at:at + 12]) if r]
+                    at += 12
+            more = at < len(repos) or not done and len(repos) > start
+        except urllib.error.HTTPError as exc:
+            self.log("engine search: %r" % exc)
+            return {"rows": [], "next": 0, "hidden": 0, "error": "Hugging Face is busy. Wait a minute and try again." if exc.code == 429
+                    else "Hugging Face did not answer. Please try again."}
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.log("engine search: %r" % exc)
-            return {"rows": [], "error": "Could not reach Hugging Face. Check your internet and try again."}
-        rows.sort(key=lambda r: r["fit"] in ("no", "new"))
-        return {"rows": rows, "error": "" if rows else "Nothing found that runs in Atlas. Try a shorter name, for example qwen or mistral."}
+            return {"rows": [], "next": 0, "hidden": 0, "error": "Could not reach Hugging Face. Check your internet and try again."}
+        rows.sort(key=lambda r: {"good": 0, "slow": 1}.get(r["fit"], 2))   # what runs here first, then the most downloaded
+        return {"rows": rows, "next": at if more else 0, "hidden": hidden,
+                "error": "" if rows or start else "Nothing found that runs in Atlas. Try a shorter name, for example qwen or mistral."}
 
     def _folder_for(self, m) -> Path:
         if "label" in m and m["id"].startswith("hf:"):

@@ -58,6 +58,7 @@ import chat_md
 import docx_lite
 import prompt_templates
 import usage_meter
+import atlas_facts
 import memory_store
 import schedule_logic
 import schedule_store
@@ -1737,7 +1738,7 @@ def _persona(mode=None) -> str:
             " if not, start it in the background so the command does not block, wait until it answers, then open its address."
             " NEVER use PC control (mouse, keyboard, clicking) on the Atlas window itself or to press its buttons (Preview, +, tabs, minimize...): Atlas is operated only with these commands; clicking its own window can minimize it by mistake."
             " If the user asks what is on screen in Atlas, or says something is not showing, run " + shotp + " and look at the picture file it prints.")
-    out += " " + BARS_NOTE
+    out += " " + BARS_NOTE + " " + atlas_facts.text(local=not CLOUD_ONLY)
     if known:
         out += " WHAT YOU REMEMBER ABOUT THE USER (use it naturally, do not list it unless asked):\n" + known
     return out
@@ -1761,6 +1762,7 @@ def _plain_persona(mode, known, cli) -> str:
         "- Remember a lasting fact about the user for future chats: %s \"<one short sentence>\" (never passwords, keys or money details).\n"
         "- %s\n"
     ) % (label, label, tool("open_preview.py"), tool("aura_shot.py"), tool("schedule_cli.py"), cli, BARS_NOTE)
+    out += atlas_facts.text() + "\n"
     if known:
         out += "What Atlas remembers about the user:\n" + known
     return out
@@ -1816,6 +1818,13 @@ _OL_THINK = {}   # installed model (digest) -> can it think
 _TASK_NO_RE = re.compile(r"Task #(\d+) created")
 
 
+def _local_label(name) -> str:
+    """'hf.co/x/Huihui-Qwen3.8-27B-GGUF:Q4_K_M' -> 'Huihui Qwen3.8 27B'. Short names like 'qwen4:35b-a3b' stay as they are."""
+    short = re.sub(r":(latest|(i1-)?(UD-)?I?Q\d\w*|B?F(16|32))$", "", str(name).split("/")[-1], flags=re.I)
+    short = re.sub(r"[-_.]gguf$", "", short, flags=re.I)
+    return (short.replace("-", " ") if ":" not in short and re.search("[A-Z]", short) else short)[:60]
+
+
 def _ollama_models() -> list:
     """Other chat models installed in the user's Ollama (the main local model has its own row). [] when Ollama is not running."""
     try:
@@ -1835,7 +1844,6 @@ def _ollama_models() -> list:
             if key in seen or key == next((x.get("digest") for x in data if x.get("name") == main), None):
                 continue
             seen.add(key)
-            short = name.split("/")[-1].replace(":latest", "")
             gb = (m.get("size") or 0) / 1e9
             think = _OL_THINK.get(key)   # asked once per model version, not on every list refresh
             if think is None:
@@ -1844,7 +1852,7 @@ def _ollama_models() -> list:
                     _OL_THINK[key] = think
                 except Exception:
                     think = False
-            out.append({"id": "ol:" + name, "label": short[:36], "meta": ("%.0f GB" % gb) if gb >= 1 else "", "think": think})
+            out.append({"id": "ol:" + name, "label": _local_label(name), "meta": ("%.0f GB" % gb) if gb >= 1 else "", "think": think})
         return out
     except Exception:
         return []
@@ -2509,10 +2517,10 @@ class Api:
             _log("engine_state failed: " + repr(exc))
             return {}
 
-    def engine_search(self, text) -> dict:
+    def engine_search(self, text, start=0, uncensored=False) -> dict:
         """Look for models on Hugging Face (only the typed words are sent)."""
         try:
-            return self._engine.search(text) if self._engine else {"rows": [], "error": ""}
+            return self._engine.search(text, start, uncensored is True) if self._engine else {"rows": [], "error": ""}
         except Exception as exc:
             _log("engine_search failed: " + repr(exc))
             return {"rows": [], "error": "The search did not work. Please try again."}

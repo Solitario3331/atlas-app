@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Search any model and get it</title>
+<style>
+@font-face{font-family:Geist;src:url(Geist-Variable.woff2);font-weight:100 900}
+:root{color-scheme:dark;--line:rgba(255,255,255,.085);--hi:#F4F4F6;--text:#E1E2E6;--mute:#A9ABB3;--dim:#84868F;--acc:#8088FA;--ok:#6CC596;--warn:#E8B04A}
+*{box-sizing:border-box}body{margin:0;padding:18px;background:#111215;color:var(--text);font:13px/1.45 Geist,sans-serif}
+.wrap{max-width:460px;margin:auto}h1{margin:0 0 4px;font-size:17px;color:var(--hi)}p.d{margin:0 0 12px;color:var(--mute)}
+.try{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}button{font:inherit;cursor:pointer}
+.try button{padding:5px 11px;border:1px solid var(--line);border-radius:99px;background:none;color:var(--text)}.try button:hover{background:rgba(255,255,255,.06)}
+.menu{border:1px solid var(--line);border-radius:14px;background:#1A1B1F;box-shadow:0 16px 40px rgba(0,0,0,.4);overflow:hidden}
+.top{padding:9px;border-bottom:1px solid var(--line)}input{width:100%;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:9px;outline:0;background:rgba(255,255,255,.05);color:var(--hi);font:inherit;font-size:14px}input:focus{border-color:var(--acc)}
+.list{height:400px;overflow:auto;padding:4px 5px 8px}.g{padding:11px 10px 4px;font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--dim)}
+.r{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:9px}.r.pick{cursor:pointer}.r.pick:hover{background:rgba(255,255,255,.06)}.r.on{background:rgba(128,136,250,.16)}
+.r i{flex:none;width:16px;height:16px;background:center/contain no-repeat}.t{flex:1;min-width:0}.t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hi);font-weight:550}.t small{color:var(--dim);font-size:12px}
+.good{color:var(--ok)}.slow{color:var(--warn)}.r.no{opacity:.5}
+.get{flex:none;height:28px;padding:0 13px;border:0;border-radius:8px;background:var(--acc);color:#0E0F12;font-weight:600}.get:hover{background:#939AFB}.get.stop{background:rgba(255,255,255,.08);color:var(--text)}
+.p{height:4px;margin-top:5px;border-radius:9px;background:rgba(255,255,255,.08);overflow:hidden}.p u{display:block;height:100%;background:var(--acc)}
+.box{margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:14px;background:#17181C;color:var(--dim)}.box div{display:flex;align-items:center;gap:7px;margin-top:12px;color:var(--hi);font-weight:550}.box i{width:15px;height:15px;background:center/contain no-repeat}
+.note{margin-top:12px;color:var(--dim);font-size:12px}
+</style>
+<div class="wrap"><h1>Search any model, press Get</h1><p class="d">This is the model menu in the message box. Type a name, or tap one:</p>
+<div class="try"><button>deepseek</button><button>mistral</button><button>llama</button><button>gemma</button></div>
+<div class="menu"><div class="top"><input placeholder="Search any model" aria-label="Search any model"></div><div class="list"></div></div>
+<div class="box">Reply to Atlas...<div><i></i><span></span></div></div>
+<p class="note">Preview only: nothing is really downloaded, and it knows just these four names. The names and sizes come from a real search on this PC.</p></div>
+<script src="logos.js"></script>
+<script>
+var mine=[["Opus 5.6","Deep and careful, for big jobs","claude","ANTHROPIC"],["Sonnet 5.6","Smart and quick, the everyday choice","claude","ANTHROPIC"],["Qwen 3.8","Runs on this PC, free and private","qwen","LOCAL"],["qwen4:35b-a3b","37 GB","qwen","LOCAL"]],cur="Opus 5.6",dl={};
+var hub={deepseek:[["DeepSeek R1 Distill Qwen 32B",19.9,"good"],["DeepSeek R1 Distill Llama 8B",4.9,"good"],["DeepSeek R1 Distill Llama 70B",42.8,"slow"],["DeepSeek V4.1 Flash",515.5,"no"]],
+mistral:[["Mistral Small 3.2 24B",15.2,"good"],["Ministral 3 8B",6.1,"good"],["Mistral 7B v0.3",4.4,"good"]],
+llama:[["Llama 3.1 8B",4.9,"good"],["Llama 3.2 3B",2,"good"],["Llama 3.3 70B",42.5,"slow"]],
+gemma:[["Gemma 4 26B A4B",18.1,"good"],["Gemma 4 12B",7.3,"good"],["Gemma 4 E2B",4.1,"good"]]};
+var maker={deepseek:"deepseek",mistral:"mistral",llama:"meta",gemma:"gemma"},FIT={good:"runs well on this PC",slow:"works, but slow on this PC",no:"too big for this PC"};
+var inp=document.querySelector("input"),list=document.querySelector(".list");
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x)e.textContent=x;return e}
+function logo(k){var e=el("i"),g=(window.ATLAS_LOGOS||{})[k]||(k==="gemma"&&ATLAS_LOGOS.google);if(g)e.style.backgroundImage='url("'+g[0]+'")';if(g&&g[1])e.style.filter="invert(1)";return e}
+function row(name,small,k,cls){var r=el("div","r"+(cls||"")),t=el("div","t");t.append(el("b","",name));var s=el("small");s.append(small);t.append(s);r.append(logo(k),t);return r}
+function get(m,k){dl[m[0]]=0;var h=setInterval(function(){if(dl[m[0]]==null){clearInterval(h);return}dl[m[0]]+=4;if(dl[m[0]]>=100){clearInterval(h);delete dl[m[0]];mine.push([m[0],m[1]+" GB",k,"LOCAL"]);cur=m[0]}paint()},120);paint()}
+function paint(){var q=inp.value.trim().toLowerCase(),top=list.scrollTop,last="";list.textContent="";
+ mine.filter(function(m){return !q||(m[0]+m[2]).toLowerCase().indexOf(q)>=0}).sort(function(a,b){return a[3]<b[3]?-1:a[3]>b[3]?1:0}).forEach(function(m){var g=q?"YOU HAVE":m[3];if(g!==last)list.append(el("div","g",last=g));
+  var r=row(m[0],m[1],m[2]," pick"+(m[0]===cur?" on":""));if(m[0]===cur)r.append(el("span","good","✓"));r.onclick=function(){cur=m[0];paint()};list.append(r)});
+ var key=q&&Object.keys(hub).filter(function(k){return q.length>2&&(k.indexOf(q)===0||q.indexOf(k)===0)})[0];
+ if(!q){list.append(el("div","g","GET MORE, FREE"));}
+ var rows=q?(key?hub[key].map(function(m){return [m,maker[key]]}):[]):[[hub.gemma[1],"gemma"],[hub.deepseek[0],"deepseek"],[hub.mistral[0],"mistral"]];
+ rows=rows.filter(function(x){return !mine.some(function(m){return m[0]===x[0][0]})});
+ if(q&&rows.length)list.append(el("div","g","NOT ON THIS PC YET"));
+ if(q&&!key)list.append(el("div","g","This preview only knows the four names above"));
+ rows.forEach(function(x){var m=x[0],k=x[1],on=dl[m[0]]!=null,s=el("span");
+  if(on)s.append("Downloading, "+dl[m[0]]+"%");else{s.append(m[1]+" GB · ");s.append(el("span",m[2]==="no"?"":m[2],FIT[m[2]]))}
+  var r=row(m[0],s,k,m[2]==="no"?" no":"");
+  if(on){var p=el("div","p"),u=el("u");u.style.width=dl[m[0]]+"%";p.append(u);r.children[1].append(p)}
+  if(m[2]!=="no"){var b=el("button","get"+(on?" stop":""),on?"Stop":"Get");b.onclick=function(){if(on){delete dl[m[0]];paint()}else get(m,k)};r.append(b)}
+  list.append(r)});
+ var c=mine.filter(function(m){return m[0]===cur})[0],bx=document.querySelector(".box div");bx.replaceChild(logo(c[2]),bx.firstChild);bx.lastChild.textContent=cur;list.scrollTop=top}
+inp.oninput=function(){list.scrollTop=0;paint()};document.querySelectorAll(".try button").forEach(function(b){b.onclick=function(){inp.value=b.textContent;list.scrollTop=0;paint();inp.focus()}});paint();
+</script></html>

@@ -3040,11 +3040,20 @@
     b.insertBefore(box, b.firstChild);
     return true;
   }
-  input.addEventListener("paste", function (e) {
-    var cd = e.clipboardData; if (!cd || (cd.files && cd.files.length)) return;
-    var t = String(cd.getData("text/plain") || "").replace(/\r\n?/g, "\n");
-    if (t.length < 800 && t.replace(/\n+$/, "").split("\n").length < 8) return; // short: normal typing
-    e.preventDefault(); docs.push({ name: pasteLabel(t), paste: t }); renderThumbs();
+  /* every way text gets into the message box (Ctrl+V, right click, the Edit menu, dragging) comes through here: true = it became a card */
+  function pasteLong(el, text) {
+    var t = String(text || "").replace(/\r\n?/g, "\n");
+    if (el !== input || (t.length < 800 && t.replace(/\n+$/, "").split("\n").length < 8)) return false; // short: normal typing
+    docs.push({ name: pasteLabel(t), paste: t }); renderThumbs(); focusInput();
+    return true;
+  }
+  window.atlasPasteLong = pasteLong;
+  input.addEventListener("paste", function (e) { // Word and Excel put a picture of the text next to the text: a long text wins
+    if (e.clipboardData && pasteLong(input, e.clipboardData.getData("text/plain"))) { e.preventDefault(); e.stopPropagation(); }
+  });
+  input.addEventListener("drop", function (e) {
+    var d = e.dataTransfer; if (!d || (d.files && d.files.length)) return;
+    if (pasteLong(input, d.getData("text/plain"))) e.preventDefault();
   });
   /* Any other file (text, code, PDF, zip...): remember where it is; the assistant reads it from that path. */
   function addDoc(f) {
@@ -4334,13 +4343,16 @@
     var maker = id.indexOf("or:") === 0 ? id.slice(3).replace(/^~/, "").split("/")[0] : "";
     var own = { anthropic: "claude", nvidia: "nvidia", mistralai: "mistral", "meta-llama": "meta", openai: "openai", "z-ai": "zai", "x-ai": "grok", deepseek: "deepseek", qwen: "qwen", openrouter: "openrouter", liquid: "liquid" }[maker];
     if (own) return own;
-    var text = name + " " + (id === "qwen" ? "qwen" : id.replace(/^(or|ol):/, "")) + (id === "claude" || id === "opus" || id === "fable" || id === "auto" ? " claude" : "");
+    var first = name.split(/[\s:-]/)[0];   // "DeepSeek R1 Distill Qwen" is a DeepSeek
+    if (/^(ol|hf):/.test(id)) for (var k = 0; k < LOGO_BY_NAME.length; k++) if (LOGO_BY_NAME[k][1].test(first)) return LOGO_BY_NAME[k][0];
+    var text = name + " " + (id === "qwen" ? "qwen" : id.replace(/^(or|ol|hf):/, "")) + (id === "claude" || id === "opus" || id === "fable" || id === "auto" ? " claude" : "");
     for (var i = 0; i < LOGO_BY_NAME.length; i++) if (LOGO_BY_NAME[i][1].test(text)) return LOGO_BY_NAME[i][0];
     return "";
   }
   function logoEl(id, label) { // the logo, or a small letter when we have none
     var key = id === "atlas" ? "" : logoName(id, label), got = key && window.ATLAS_LOGOS && window.ATLAS_LOGOS[key];
     var e = document.createElement("i"); e.className = "mlogo"; e.setAttribute("aria-hidden", "true");
+    if (id === "atlas") { e.classList.add("own"); e.dataset.logo = "atlas"; return e; }   // Atlas's own picture, see .mlogo.own
     if (!got) { e.classList.add("letter"); e.dataset.l = String(label || id || "?").replace(/^Claude /, "").charAt(0).toUpperCase(); return e; }
     e.dataset.logo = key;
     if (got[1]) { e.classList.add("mono"); e.style.webkitMaskImage = e.style.maskImage = 'url("' + got[0] + '")'; }
@@ -5824,8 +5836,8 @@
       add(item("Copy", "Ctrl+C", !!sel, function () { if (!document.execCommand("copy") && navigator.clipboard) navigator.clipboard.writeText(sel).catch(function () {}); }));
       if (editable) {
         add(item("Paste", "Ctrl+V", true, function () {
-          if (api && api.clipboard_text) api.clipboard_text().then(function (s) { if (s) insert(t, s); }).catch(function () {});
-          else if (navigator.clipboard && navigator.clipboard.readText) navigator.clipboard.readText().then(function (s) { if (s) insert(t, s); }).catch(function () {});
+          if (api && api.clipboard_text) api.clipboard_text().then(function (s) { if (s && !window.atlasPasteLong(t, s)) insert(t, s); }).catch(function () {});
+          else if (navigator.clipboard && navigator.clipboard.readText) navigator.clipboard.readText().then(function (s) { if (s && !window.atlasPasteLong(t, s)) insert(t, s); }).catch(function () {});
         }));
         add(item("Select all", "Ctrl+A", true, function () { t.focus(); if (t.select) t.select(); else document.execCommand("selectAll"); }));
         if (api && api.spell_check && "value" in t && t.value.trim()) {
@@ -6127,7 +6139,7 @@
       el.focus();
       if (navigator.clipboard && navigator.clipboard.readText) {
         navigator.clipboard.readText().then(function (t) {
-          if (!t) return;
+          if (!t || window.atlasPasteLong(el, t)) return;
           if (!document.execCommand("insertText", false, t)) {
             var a = el.selectionStart, b = el.selectionEnd; el.value = el.value.slice(0, a) + t + el.value.slice(b);
             el.selectionStart = el.selectionEnd = a + t.length; el.dispatchEvent(new Event("input"));
@@ -6935,6 +6947,40 @@
       }).catch(noop);
     }, 2000);
   }
+  /* a model is downloading: say when it is ready, also when Settings and the model menu are closed */
+  var getting = {}, getTimer = 0;
+  function watchGet(id, label) {
+    if (id) getting[id] = label;
+    if (getTimer) return;
+    getTimer = setInterval(function () {
+      api.engine_state().then(function (s) {
+        if (!s || !s.models) return;
+        var dls = {}; s.more.concat(s.found || []).forEach(function (m) { dls[m.id] = m.dl; });
+        Object.keys(getting).forEach(function (k) {
+          if (dls[k] && dls[k].running) return;
+          var name = getting[k]; delete getting[k];
+          if (dls[k] && dls[k].error) toast(name + ": " + dls[k].error);
+          else if ((s.have || []).indexOf(k) >= 0 || s.models.some(function (m) { return m.name === k; })) { loadModels(); toast(name + " is ready. Pick it in the model menu."); }
+        });
+        if (!Object.keys(getting).length) { clearInterval(getTimer); getTimer = 0; }
+      }).catch(noop);
+    }, 2000);
+  }
+  window.atlasDl = function (b, word, pct) {   // the round download button: arrow, ring with a stop square, or try again
+    var P = { Get: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', "Try again": '<path d="M20 12a8 8 0 1 1-2.500-5.800M20 3.500V8h-4.500"/>', Stop: '<rect x="8" y="8" width="8" height="8" rx="1.500"/>' };
+    b.classList.add("dl-btn"); b.classList.toggle("on", word === "Stop"); b.title = word;
+    b.innerHTML = (word === "Stop" ? '<svg class="ring" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13"/><circle class="p" cx="15" cy="15" r="13" pathLength="100"/></svg>' : "") +
+      '<svg viewBox="0 0 24 24" aria-hidden="true">' + P[word] + "</svg><span>" + word + "</span>";
+    if (word === "Stop") b.style.setProperty("--p", Math.max(0, Math.min(100, +pct || 0)));
+    return b;
+  };
+  window.atlasModels = {   // for the model menu
+    on: function () { return !!(api && api.engine_state && api.engine_search); },
+    state: function () { return api.engine_state(); },
+    search: function (q, start) { return api.engine_search(q, start || 0, !!settings.uncensored); },
+    get: function (id, label) { return api.engine_do("get", id).then(function (r) { if (r && r.ok) watchGet(id, label); return r; }); },
+    stop: function (id) { delete getting[id]; return api.engine_do("stop", id); }
+  };
   function localModels(sec) {
     var box = sec.querySelector(".lm-list"), note = sec.querySelector(".mem-note"), timer = 0, had = "", found = null, asked = 0;
     var form = sec.querySelector("form"), inp = form.querySelector("input"), go = form.querySelector("button"), FIT = { good: "runs well on this PC", slow: "slow on this PC", no: "too big for this PC", "new": "needs a newer Atlas" };
@@ -6945,12 +6991,12 @@
       var b = document.createElement("b"); b.textContent = title;
       var s = document.createElement("small"); s.textContent = small;
       t.appendChild(b); t.appendChild(s); r.appendChild(t);
-      if (pct != null) { var l = document.createElement("i"); l.className = "lm-bar"; l.style.setProperty("--p", pct + "%"); t.appendChild(l); }
       if (btn) { var x = document.createElement("button"); x.type = "button"; x.className = "set-btn" + (danger ? " danger" : main ? " primary" : ""); x.textContent = btn;
+        if (btn === "Get" || btn === "Stop" || btn === "Try again") window.atlasDl(x, btn, pct);
         x.setAttribute("aria-label", btn + " " + title); x.addEventListener("click", function () { x.disabled = true; fn(); }); r.appendChild(x); }
       box.appendChild(r);
     }
-    function act(what, name) { return api.engine_do(what, name).then(paint, paint); }
+    function act(what, name, label) { return (what === "get" ? window.atlasModels.get(name, label) : what === "stop" && name !== "setup" ? window.atlasModels.stop(name) : api.engine_do(what, name)).then(paint, paint); }
     function dlRow(title, small, id, dl, get) {
       if (dl && dl.running) row(title, dl.pct + "% downloaded", "Stop", false, function () { act("stop", id); }, dl.pct);
       else row(title, dl && dl.error ? dl.error : small, dl && dl.error ? "Try again" : "Get", false, get);
@@ -6971,17 +7017,22 @@
       });
     }
     function search() {
+      clearTimeout(typed);
       var v = inp.value.trim(), n = ++asked;
       if (!v) { found = null; paint(); return; }
       go.disabled = true; go.textContent = "Searching";
-      api.engine_search(v).catch(function () { return { rows: [], error: "The search did not work. Please try again." }; }).then(function (r) {
+      window.atlasModels.search(v).catch(function () { return { rows: [], error: "The search did not work. Please try again." }; }).then(function (r) {
         go.disabled = false; go.textContent = "Search";
         if (n !== asked) return;
         found = r || { rows: [] }; paint();
       });
     }
     form.addEventListener("submit", function (ev) { ev.preventDefault(); if (!go.disabled) search(); });
-    inp.addEventListener("input", function () { if (!inp.value.trim() && found) search(); });
+    var typed = 0;
+    inp.addEventListener("input", function () { clearTimeout(typed); var v = inp.value.trim(); if (!v && found) search(); else if (v.length > 1) typed = setTimeout(function () { go.disabled = false; search(); }, 450); });
+    var sw = sec.querySelector("#setUnc");
+    function paintSw() { sw.setAttribute("aria-checked", settings.uncensored ? "true" : "false"); }
+    sw.addEventListener("click", function () { settings.uncensored = !settings.uncensored; saveSettings(); paintSw(); if (found) search(); }); paintSw();
     function paint() {
       clearTimeout(timer);
       if (!document.contains(sec)) return;
@@ -7007,17 +7058,17 @@
           if (s.nvidia && s.ready && !s.cuda && !setting) dlRow("Faster files for your NVIDIA card", s.cuda_mb + " MB, optional", "engine-cuda", s.cuda_dl, function () { act("faster"); });
           var dls = {}; (s.found || []).forEach(function (m) { dls[m.id] = m.dl; });
           var shown = {}; (found ? found.rows : []).forEach(function (m) { shown[m.id] = 1; });
-          (s.found || []).forEach(function (m) { if (!shown[m.id]) dlRow(m.label, gb(m.size), m.id, m.dl, function () { act("get", m.id); }); });
+          (s.found || []).forEach(function (m) { if (!shown[m.id]) dlRow(m.label, gb(m.size), m.id, m.dl, function () { act("get", m.id, m.label); }); });
           if (found) {
             var h = document.createElement("p"); h.className = "lm-h"; h.textContent = found.error || "From Hugging Face"; box.appendChild(h);
             found.rows.forEach(function (m) {
               var got = (s.have || []).indexOf(m.id) >= 0, small = "by " + m.maker + " · " + gb(m.size) + " · " + (got ? "on this PC" : FIT[m.fit] + (m.fit === "good" && m.size < 3.5e9 ? " · small, for simple questions" : ""));
               if (got || ((m.fit === "no" || m.fit === "new") && !dls[m.id])) row(m.label, small);
-              else dlRow(m.label, small, m.id, dls[m.id], function () { act("get", m.id); });
+              else dlRow(m.label, small, m.id, dls[m.id], function () { act("get", m.id, m.label); });
             });
           }
           s.more.filter(function (m) { return !found || (m.dl && m.dl.running); }).filter(function (m) { return (m.fit !== "no" || m.dl) && !(b && b.id === m.id && !m.dl); }).forEach(function (m) {
-            dlRow(m.label, m.note + " · " + gb(m.size) + (m.fit === "slow" ? " · slow on this PC" : ""), m.id, m.dl, function () { act("get", m.id); });
+            dlRow(m.label, m.note + " · " + gb(m.size) + (m.fit === "slow" ? " · slow on this PC" : ""), m.id, m.dl, function () { act("get", m.id, m.label); });
           });
           if (!found && api.engine_add) row("Add a model file", "A .gguf file you already have. It stays where it is.", "Choose", false, addFile);
           if (had && had !== names ) loadModels();
@@ -7069,7 +7120,7 @@
         '<div class="set-row"><div class="t"><b>Read answers aloud</b><small>Atlas speaks every new answer. The speaker button on an answer works any time.</small></div><button type="button" class="sw" id="setSpeak" role="switch" aria-label="Read answers aloud"></button></div>' +
         '<div class="set-row"><div class="t"><b>Notify me when Atlas finishes</b><small>A Windows notification when a task is done while Atlas is in the background. Click it to open the chat.</small></div><button type="button" class="sw" id="setNotify" role="switch" aria-label="Notify me when Atlas finishes"></button></div>' +
         '<div class="set-row"><div class="t"><b>Start Atlas in mode</b><small>The mode that is picked when Atlas opens.</small></div><select class="set-select" id="setMode" aria-label="Start mode"></select></div></section>' +
-      '<section class="set-sec" id="setLocal" hidden><h4>Local models</h4><p class="mem-note"></p><form class="mem-add"><input type="text" maxlength="200" placeholder="Find a model, e.g. mistral" aria-label="Find a model on Hugging Face"><button type="submit" class="set-btn">Search</button></form><div class="lm-list"></div></section>' +
+      '<section class="set-sec" id="setLocal" hidden><h4>Local models</h4><p class="mem-note"></p><form class="mem-add"><input type="text" maxlength="200" placeholder="Find a model, e.g. mistral" aria-label="Find a model on Hugging Face"><button type="submit" class="set-btn">Search</button></form><div class="lm-list"></div><div class="set-row"><div class="t"><b>Show uncensored models</b><small>Models changed by others so they refuse less. Off: they are left out of the search.</small></div><button type="button" class="sw" id="setUnc" role="switch" aria-label="Show uncensored models"></button></div></section>' +
       '<section class="set-sec"><h4>Memory</h4><p class="mem-note">What Atlas remembers about you in every chat. Tell Atlas “remember …” or add it here.</p>' +
         '<div class="mem-list" id="setMem"></div>' +
         '<form class="mem-add" id="setMemForm"><input type="text" id="setMemIn" maxlength="300" placeholder="e.g. I like short answers" aria-label="Add a memory"><button type="submit" class="set-btn">Add</button></form>' +
@@ -7348,6 +7399,79 @@
   var FAV_KEY = "auraFavs", provFilter = "";
   function getFavs() { try { return JSON.parse(localStorage.getItem(FAV_KEY) || "[]") || []; } catch (e) { return []; } }
   function setFavs(list) { try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ } }
+  /* ---- any model: what you type is also looked up on Hugging Face, each with a Get button ---- */
+  var more = document.createElement("div"); more.className = "mode-get"; more.hidden = true;
+  var MF = { good: "runs well on this PC", slow: "works, but slow on this PC", no: "too big for this PC", "new": "needs a newer Atlas" };
+  var mq = "", mState = null, mRows = null, mNext = 0, mErr = "", mHid = 0, mBusy = false, mSeq = 0, mTimer = 0, mPoll = 0, mPainted = "";
+  function M() { return window.atlasModels && window.atlasModels.on() ? window.atlasModels : null; }
+  function moreFits() { return (!provFilter || provFilter === "Local") && !kindFilter; }
+  function moreLook(add) {   // ask for the first results, or the next ones
+    var n = ++mSeq, q = mq; mBusy = true; morePaint();
+    M().search(q, add ? mNext : 0).catch(function () { return { rows: [], error: "The search did not work. Please try again." }; }).then(function (r) {
+      if (n !== mSeq) return;
+      r = r || {}; mBusy = false; mErr = r.error || ""; mNext = r.next || 0; mHid = r.hidden || 0;
+      var seen = {}; if (add) (mRows || []).forEach(function (x) { seen[x.id] = 1; });
+      mRows = (add ? mRows || [] : []).concat((r.rows || []).filter(function (x) { return !seen[x.id]; }));
+      morePaint();
+    });
+  }
+  function moreTyped() {
+    var q = search ? search.value.trim() : "";
+    if (q !== mq) {
+      mq = q; mSeq++; clearTimeout(mTimer); mRows = null; mNext = 0; mErr = ""; mBusy = false;
+      if (q.length > 1 && M() && mState) { mBusy = true; mTimer = setTimeout(function () { moreLook(false); }, 450); }
+    }
+    morePaint();
+  }
+  function moreTick() {   // keeps the progress moving while the menu is open
+    clearTimeout(mPoll); if (!M()) return;
+    M().state().then(function (s) {
+      var first = !mState; mState = s && s.models ? s : null;
+      if (first && mState && search) { search.placeholder = "Search any model"; if (mq.length > 1 && !mRows && !mBusy) moreLook(false); }
+      morePaint();
+      var run = mState && mState.more.concat(mState.found || []).some(function (m) { return m.dl && m.dl.running; });
+      if (isOpen()) mPoll = setTimeout(moreTick, run ? 1000 : 5000);
+    }).catch(function () { /* no engine on this copy */ });
+  }
+  function morePaint() {
+    var s = mState, show = !!s && moreFits(), none = menu.querySelector(".mode-none"), own = items().length;
+    more.hidden = !show; more.classList.toggle("alone", !own); if (none) none.hidden = own > 0 || (show && !!mq);
+    if (!show) return;
+    var dls = {}, had = {}, rows = [], title;
+    s.more.concat(s.found || []).forEach(function (m) { dls[m.id] = m.dl; }); (s.have || []).forEach(function (k) { had[k] = 1; });
+    if (mq.length > 1) { title = "Not on this PC yet"; rows = (mRows || []).filter(function (m) { return !had[m.id]; }); }
+    else {
+      title = "Get more, free";
+      rows = (s.found || []).filter(function (m) { return !had[m.id]; }).concat(s.more.filter(function (m) { return m.dl || m.fit === "good"; }).reverse());
+    }
+    var key = JSON.stringify([title, rows, dls, mBusy, mErr, mNext, mHid, mq.length > 1]); if (key === mPainted && more.children.length) return; mPainted = key;
+    var focused = more.contains(document.activeElement) ? document.activeElement.dataset.key : "";
+    more.textContent = "";
+    function el(tag, cls, text) { var e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; }
+    function btn(cls, text, label, id, fn) { var b = el("button", cls, text); b.type = "button"; b.dataset.key = id; b.setAttribute("aria-label", label); b.addEventListener("click", function (e) { e.stopPropagation(); fn(b); }); return b; }
+    if (rows.length || mBusy || mErr || mq.length > 1) more.appendChild(el("div", "mg-title", title));
+    rows.forEach(function (m) {
+      var d = dls[m.id], on = d && d.running, no = (m.fit === "no" || m.fit === "new") && !d;
+      var r = el("div", "mg-row" + (no ? " no" : "")), t = el("div", "mg-main"), b = el("b", "", m.label), sm = el("small", "");
+      if (window.atlasLogo) r.appendChild(window.atlasLogo("hf:" + m.label, m.label));
+      if (on) sm.textContent = "Downloading, " + d.pct + "%. Keep Atlas open.";
+      else if (d && d.error) sm.textContent = d.error;
+      else { sm.textContent = (m.size / 1e9).toFixed(1) + " GB" + (m.fit ? " · " : ""); if (m.fit) sm.appendChild(el("span", "mg-" + m.fit, MF[m.fit])); }
+      b.title = m.label + (m.maker ? " by " + m.maker : ""); t.appendChild(b); t.appendChild(sm);
+      r.appendChild(t);
+      if (on) r.appendChild(window.atlasDl(btn("mg-btn stop", "", "Stop downloading " + m.label, m.id, function (x) { x.disabled = true; M().stop(m.id).then(moreTick, moreTick); }), "Stop", d.pct));
+      else if (!no) r.appendChild(window.atlasDl(btn("mg-btn", "", (d && d.error ? "Try again " : "Get ") + m.label, m.id, function (x) { x.disabled = true; M().get(m.id, m.label).then(moreTick, moreTick); }), d && d.error ? "Try again" : "Get"));
+      more.appendChild(r);
+    });
+    if (mq.length > 1) {
+      if (mBusy) more.appendChild(el("div", "mg-note", "Searching Hugging Face..."));
+      else if (mErr) more.appendChild(el("div", "mg-note", mErr));
+      else if (!rows.length && !mNext) more.appendChild(el("div", "mg-note", "Nothing more found."));
+      if (!mBusy && mNext) more.appendChild(btn("mg-more", "Show more", "Show more models", "more", function () { moreLook(true); }));
+      if (!mBusy && mHid) more.appendChild(el("div", "mg-note", "Uncensored models are hidden. You can show them in Settings > Local models."));
+    }
+    if (focused) { var f = more.querySelector('[data-key="' + (window.CSS && CSS.escape ? CSS.escape(focused) : focused) + '"]'); if (f) f.focus(); else if (search) search.focus(); }
+  }
   var kindFilter = "";
   var KINDS = [["", "All models"], ["fav", "★ Favorites"], ["vision", "Vision"], ["think", "Reasoning"]];
   function kindHit(el, k) {
@@ -7377,6 +7501,8 @@
     if (none) none.hidden = shown > 0;
     Array.prototype.forEach.call(menu.querySelectorAll(".mode-group"), function (g) { g.classList.toggle("first", !g.hidden && !firstSeen); if (!g.hidden) firstSeen = true; });
     paintCtl();
+    menu.style.minHeight = q && isOpen() ? Math.min(menu.offsetHeight, 460) + "px" : "";   // the search box stays where it is while the list changes
+    moreTyped();
     kb = -1; items().forEach(function (it) { it.classList.remove("kb"); });
   }
   function buildMenu() {
@@ -7387,7 +7513,7 @@
     if (all.length > 8) {
       var row = document.createElement("div"); row.className = "mode-toprow";
       search = document.createElement("input");
-      search.type = "search"; search.className = "mode-search"; search.placeholder = "Search models";
+      search.type = "search"; search.className = "mode-search"; search.placeholder = mState ? "Search any model" : "Search models";
       search.setAttribute("aria-label", "Search models"); search.autocomplete = "off"; search.spellcheck = false;
       search.addEventListener("input", filterMenu);
       row.appendChild(search);
@@ -7467,7 +7593,7 @@
     none.innerHTML = '<span>No model matches.</span>';
     var clr = document.createElement("button"); clr.type = "button"; clr.className = "mode-clear"; clr.textContent = "Clear search and filters"; clr.tabIndex = -1;
     clr.addEventListener("click", function () { provFilter = ""; kindFilter = ""; if (search) { search.value = ""; search.focus(); } filterMenu(); });
-    none.appendChild(clr); menu.appendChild(none);
+    none.appendChild(clr); menu.appendChild(none); menu.appendChild(more);
     syncMode();
     filterMenu();
   }
@@ -7478,7 +7604,7 @@
       modeBtn.prepend(window.atlasLogo(act.dataset.id, act.textContent)); modeBtn.dataset.logoFor = act.dataset.id;
     }
     if (act && modeLabel.textContent !== fullName) { modeLabel.textContent = fullName; modeBtn.title = "Model: " + fullName; } // title = full name if the label is cut
-    items().forEach(function (it) { it.setAttribute("aria-checked", act && it.dataset.id === act.dataset.id ? "true" : "false"); });
+    Array.prototype.forEach.call(menu.querySelectorAll(".mode-item"), function (it) { it.setAttribute("aria-checked", act && it.dataset.id === act.dataset.id ? "true" : "false"); });   // also the rows a search hides, or the old model keeps its tick
   }
   function setKb(i, focus) {
     var list = items(); if (!list.length) return;
@@ -7504,6 +7630,7 @@
     })();
     var list = items(), cur = list.findIndex(function (it) { return it.getAttribute("aria-checked") === "true"; });
     setKb(cur < 0 ? 0 : cur, true);
+    moreTick();
   }
   function closeMenu(refocus) {
     if (!isOpen()) return;
@@ -7520,8 +7647,9 @@
   });
   menu.addEventListener("keydown", function (e) {
     var list = items();
+    if (more.contains(e.target) && (e.key === "Enter" || e.key === " " || e.key === "Tab")) return;   // the Get buttons work like normal buttons
     if (search && e.target === search) {   // typing in the search box: only arrows, Enter and Esc act on the list
-      if (e.key === "ArrowDown") { e.preventDefault(); setKb(0, true); }
+      if (e.key === "ArrowDown") { e.preventDefault(); var g0 = more.querySelector("button"); if (list.length) setKb(0, true); else if (g0) g0.focus(); }
       else if (e.key === "Enter") { e.preventDefault(); if (list[0]) list[0].click(); }
       else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (search.value) { search.value = ""; filterMenu(); } else closeMenu(true); }
       return;
@@ -7540,7 +7668,9 @@
   }, true);
   // pills are built by the app at startup and their "active" class changes with every mode switch (also by Settings)
   new MutationObserver(function (recs) {
-    if (recs.some(function (r) { return r.type === "childList"; })) buildMenu(); else syncMode();
+    if (!recs.some(function (r) { return r.type === "childList"; })) { syncMode(); return; }
+    var typing = search && isOpen() ? search.value : "", had = search && document.activeElement === search;   // a new model came in while you were searching
+    buildMenu(); if (typing && search) { search.value = typing; filterMenu(); } if (had && search) search.focus();
   }).observe(pills, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
   if (pills.children.length) buildMenu();
 })();
