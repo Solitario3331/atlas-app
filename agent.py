@@ -635,7 +635,7 @@ def _run_powershell(cmd: str) -> str:
 
 
 def _undo_record(path) -> None:
-    """Aura app: save the file's current state into this chat turn's undo journal before changing it."""
+    """Atlas app: save the file's current state into this chat turn's undo journal before changing it."""
     ptr = os.environ.get("AURA_UNDO_PTR")
     if not ptr:
         return
@@ -659,7 +659,7 @@ def _write_file(path: str, content: str) -> str:
             return "REFUSED: file already exists, not overwriting."
         try:
             import shutil
-            keep = HOME / "Aura" / "overwritten"
+            keep = HOME / "Atlas" / "overwritten"
             keep.mkdir(parents=True, exist_ok=True)
             saved = keep / (time.strftime("%Y%m%d_%H%M%S_") + rp.name)
             shutil.copy2(rp, saved)

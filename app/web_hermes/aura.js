@@ -4939,6 +4939,10 @@
     var tabs = document.createElement("div"); tabs.className = "pv-pages"; tabs.id = "pvPages";
     tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Pages of this site"); tabs.hidden = true;
     pane.insertBefore(tabs, pane.querySelector(".pv-body"));
+    tabs.addEventListener("wheel", function (e) {   // many pages: the mouse wheel moves the row sideways
+      if (e.ctrlKey || tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault(); tabs.scrollLeft += e.deltaY;
+    }, { passive: false });
     var dz = document.createElement("div"); dz.className = "pv-drop"; dz.id = "pvDrop";
     dz.innerHTML = '<div class="pvd-in"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"/></svg>' +
       '<strong>Drop to add it to this website</strong><span>Pictures go into images/, other files into files/. Then tell Atlas where it goes.</span></div>';
@@ -5230,7 +5234,12 @@
       }
       el.appendChild(wrap);
     });
-    moveInd(false);
+    moveInd(false); showTab(false);
+  }
+  function showTab(smooth) {   // the open page's tab is always in sight
+    var el = $("pvPages"), w = el && el.querySelector(".pv-pg.on"); if (!w) return;
+    var l = w.offsetLeft - 28, r = w.offsetLeft + w.offsetWidth + 28, to = l < el.scrollLeft ? l : r > el.scrollLeft + el.clientWidth ? r - el.clientWidth : -1;
+    if (to !== -1) el.scrollTo({ left: Math.max(0, to), behavior: smooth && !calmMotion ? "smooth" : "auto" });
   }
   var pvInd = null;
   function markPage(p) {   // switch the active tab in place (no rebuild), the underline slides over
@@ -5239,7 +5248,7 @@
       var on = w.dataset.p.toLowerCase() === String(p).toLowerCase(), b = w.querySelector(".pv-page");
       w.classList.toggle("on", on); b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false");
     });
-    moveInd(true);
+    moveInd(true); showTab(true);
   }
   function moveInd(animate) {
     var el = $("pvPages"), w = el && el.querySelector(".pv-pg.on"), b = w && w.querySelector(".pv-page");
