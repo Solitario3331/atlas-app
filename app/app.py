@@ -30,8 +30,15 @@ if getattr(sys, "frozen", False):
     ROOT = Path(sys.executable).parent
 else:
     ROOT = Path(__file__).resolve().parent.parent
-TUNER = os.environ.get("ATLAS_TUNER") == "1" or "--tuner" in sys.argv[1:]   # the separate "Atlas Tuner" copy (tuner.bat): Claude tunes the real Atlas from here
+TUNER = os.environ.get("ATLAS_TUNER") == "1" or "--tuner" in sys.argv[1:] or ROOT.name == "atlas-tuner"   # the separate "Atlas Tuner" copy (tuner.bat): Claude tunes the real Atlas from here
 WORK_DIR = Path(os.environ.get("ATLAS_WORK_DIR") or ROOT)   # where Claude works (for the tuner: the real Atlas folder)
+if TUNER and not os.environ.get("ATLAS_WORK_DIR"):   # opened without tuner.bat (taskbar, restart): it left the folder here
+    try:
+        _wd = Path((ROOT / "work_dir.txt").read_text(encoding="utf-8-sig").strip())
+        if _wd.is_absolute() and _wd.is_dir():
+            WORK_DIR = _wd
+    except OSError:
+        pass
 
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -547,7 +554,7 @@ def _local_version() -> str:
 
 
 LOCAL_ONLY = ("update.json", "theme.txt", "ollama_url.txt", "cloud_only.txt", "claude_token.txt")   # per-PC files an update must never overwrite
-DEFAULT_UPDATE = {"repo":"Solitario3331/aura-app", "branch": "main", "token": ""}
+DEFAULT_UPDATE = {"repo":"Solitario3331/atlas-app", "branch": "main", "token": ""}
 
 
 def _update_config() -> dict:
@@ -563,6 +570,8 @@ def _update_config() -> dict:
                     cfg[k] = v.strip()
     except (OSError, ValueError):
         pass
+    if cfg["repo"].lower().endswith("-app-colleague"):   # since 0.1.108 everybody shares one channel; only personal notes stay apart
+        cfg.update(repo=DEFAULT_UPDATE["repo"], branch=DEFAULT_UPDATE["branch"], token="", note="reminder_colleague.json")
     return cfg
 
 
@@ -1820,6 +1829,9 @@ _TASK_NO_RE = re.compile(r"Task #(\d+) created")
 
 def _local_label(name) -> str:
     """'hf.co/x/Huihui-Qwen3.8-27B-GGUF:Q4_K_M' -> 'Huihui Qwen3.8 27B'. Short names like 'qwen4:35b-a3b' stay as they are."""
+    known = next((c["label"] for c in local_engine.CATALOG if c["id"] == str(name)), "")
+    if known:
+        return known
     short = re.sub(r":(latest|(i1-)?(UD-)?I?Q\d\w*|B?F(16|32))$", "", str(name).split("/")[-1], flags=re.I)
     short = re.sub(r"[-_.]gguf$", "", short, flags=re.I)
     return (short.replace("-", " ") if ":" not in short and re.search("[A-Z]", short) else short)[:60]
@@ -2512,7 +2524,10 @@ class Api:
     # ---- Settings > Local models ----
     def engine_state(self) -> dict:
         try:
-            return self._engine.state() if self._engine else {}
+            s = self._engine.state() if self._engine else {}
+            for m in s.get("models") or []:
+                m["label"] = _local_label(m["name"])   # the same name as in the model menu
+            return s
         except Exception as exc:
             _log("engine_state failed: " + repr(exc))
             return {}
@@ -4479,7 +4494,7 @@ class Api:
             cached = getattr(self, "_rem_cache", None)
             if cached and cached[0] == (repo, ref) and ref != branch:
                 return cached[1]  # nothing new on GitHub since the last look: no second request
-            url = "https://raw.githubusercontent.com/{}/{}/reminder.json?t={}".format(repo, ref, int(time.time()))
+            url = "https://raw.githubusercontent.com/{}/{}/{}?t={}".format(repo, ref, cfg.get("note", "reminder.json"), int(time.time()))
             hdrs = {"Cache-Control": "no-cache"}
             if cfg.get("token"):
                 hdrs["Authorization"] = "token " + cfg["token"]
@@ -6631,6 +6646,9 @@ def _use_bundled_claude() -> None:
     try:
         if (ROOT / "bin" / "claude.exe").exists():
             os.environ["PATH"] = str(ROOT / "bin") + os.pathsep + os.environ.get("PATH", "")
+        home_bin = Path.home() / ".local" / "bin"   # where Claude's own installer puts it; Windows does not always look there
+        if not shutil.which("claude") and (home_bin / "claude.exe").exists():
+            os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(home_bin)
         tok = ROOT / "claude_token.txt"
         if tok.exists() and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
             key = tok.read_text(encoding="utf-8-sig").strip()
@@ -6721,6 +6739,8 @@ _HOTKEY = {"name": ""}
 def _start_hotkey(api_obj) -> None:
     """Alt+Space from anywhere in Windows (Ctrl+Alt+Space if another program owns Alt+Space): Atlas comes to the
     front with the message box focused; pressing it again while Atlas is in front minimizes it."""
+    if TUNER:   # the keys belong to the real Atlas
+        return
     def run():
         from ctypes import wintypes
         u = ctypes.windll.user32
@@ -6786,7 +6806,8 @@ def _fresh_icon(icon: Path) -> Path:
 
 
 def _shortcut_icons(icon: Path) -> None:
-    """Point this app's own desktop shortcuts at the current icon file (only shortcuts that already use an Atlas icon)."""
+    """Point this app's own desktop shortcuts at the current icon file (only shortcuts that already use
+    an Atlas icon and open this copy of Atlas, never another one on the same PC)."""
     try:
         names = ("Atlas Tuner.lnk", "Atlas Tuning.lnk") if TUNER else ("Atlas.lnk",)
         desk = Path(os.environ.get("USERPROFILE") or Path.home()) / "Desktop"
@@ -6796,7 +6817,8 @@ def _shortcut_icons(icon: Path) -> None:
         q = lambda x: "'" + str(x).replace("'", "''") + "'"
         ps = ("$w=New-Object -ComObject WScript.Shell; $ico=" + q(icon) + "; foreach($p in @(" + ",".join(q(t) for t in todo) + ")){ "
               "$s=$w.CreateShortcut($p); $cur=($s.IconLocation -split ',')[0]; "
-              "if((Split-Path $cur -Leaf) -like 'aura_*' -and $cur -ne $ico){ $s.IconLocation=$ico+',0'; $s.Save() } }")
+              "$mine=" + ("$true" if TUNER else "$s.TargetPath.StartsWith(" + q(str(ROOT) + os.sep) + ", 'OrdinalIgnoreCase')") + "; "
+              "if($mine -and (Split-Path $cur -Leaf) -like 'aura_*' -and $cur -ne $ico){ $s.IconLocation=$ico+',0'; $s.Save() } }")
         subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, timeout=30, **no_window.hidden())
     except Exception as exc:
         _log("shortcut icon update failed: " + repr(exc))

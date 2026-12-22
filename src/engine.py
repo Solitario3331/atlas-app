@@ -9,6 +9,7 @@ Standard library only (Pillow is used for odd picture types when it is there).
 """
 import base64
 import ctypes
+import errno
 import hashlib
 import http.client
 import io
@@ -512,7 +513,9 @@ def fetch(url, dest, sha, size, step, cancelled) -> None:
                 if have < total:
                     raise OSError("the connection broke off")
             break
-        except OSError:
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC or getattr(exc, "winerror", 0) in (39, 112):
+                raise EngineError("Your disk is full. Free some space, then press the arrow again: it goes on where it stopped.")
             fails += 1
             if fails > 5:
                 raise

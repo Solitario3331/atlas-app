@@ -158,6 +158,15 @@
   function scrollDown(force) {
     if (force || stick) { messagesEl.scrollTop = messagesEl.scrollHeight; stick = true; }
   }
+  var settleUntil = 0;   // just after opening a chat its pictures still load and make it taller
+  var settleTimer = 0;
+  function settle() { // hold the end in view until everything has its final height, or you touch the chat
+    clearInterval(settleTimer); settleUntil = Date.now() + 6000;
+    settleTimer = setInterval(function () { if (busy || Date.now() > settleUntil) clearInterval(settleTimer); else scrollDown(true); }, 120);
+  }
+  ["wheel", "pointerdown", "touchstart"].forEach(function (ev) { messagesEl.addEventListener(ev, function () { settleUntil = 0; }, { passive: true }); });
+  document.addEventListener("keydown", function (e) { if (/^(Page|Home|End|Arrow)/.test(e.key)) settleUntil = 0; }, true);
+  if (window.ResizeObserver) new ResizeObserver(function () { if (stick && !busy) scrollDown(); }).observe(messagesEl);   // side panel, window or message box changed size: the end stays in view
   /* Following an answer: keep scrolling while it is short, but never past its START, so you can read it from the top. */
   function followAnswer(el) {
     if (!stick || !el) return;
@@ -212,12 +221,17 @@
     return b;
   }
   function addInline(el, s) {
-    var re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"'`\]]+)/g, last = 0, m, n, t;
+    var re = /(`[^`\n]+`|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|(?<![\w*\\])\*(?![\s*.])[^*\n]*[^\s*]\*(?!\w|\*|\.\w)|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"'`\]]+)/g, last = 0, m, n, t;
     while ((m = re.exec(s))) {
       addText(el, s.slice(last, m.index));
       t = m[0];
       if (t.charAt(0) === "`") { n = /^`[A-Za-z]:[\\\/][^*?"<>|`]+\.\w{1,8}`$/.test(t) ? fileChip(t.slice(1, -1)) : document.createElement("code"); if (n.tagName === "CODE") n.textContent = t.slice(1, -1); }
-      else if (t.charAt(0) === "*") { n = document.createElement("strong"); n.textContent = t.slice(2, -2); }
+      else if (t.charAt(0) === "*" || t.charAt(0) === "~") { // ***both***, **bold**, *italic*, ~~struck~~; code and links inside keep working
+        var k3 = /^\*{0,3}/.exec(t)[0].length, cut = k3 || 2;
+        n = document.createElement(k3 === 0 ? "s" : k3 === 1 ? "em" : "strong");
+        var inn = n; if (k3 === 3) { inn = document.createElement("em"); n.appendChild(inn); }
+        addInline(inn, t.slice(cut, -cut));
+      }
       else if (t.charAt(0) === "[") { var k = t.indexOf("]("); n = linkNode(t.slice(1, k), t.slice(k + 2, -1)); }
       else { // bare address: keep sentence punctuation outside the link
         var tail = /[.,;:!?)]+$/.exec(t); tail = tail ? tail[0] : "";
@@ -413,6 +427,7 @@
         while (at && at !== next) { if (at.classList.contains("changes")) return; at = at.nextElementSibling; }
         messagesEl.insertBefore(changesBlock(last[n].files, last[n].undone), next);
       });
+      scrollDown();   // it arrives after the first scroll: stay at the bottom
     }).catch(function () {});
   }
   function codeBlock(code, lang) {
@@ -688,10 +703,13 @@
     function flushAll() { flushPara(); list = null; }
     while (i < lines.length) {
       var line = lines[i];
-      if ((m = /^\s*```\s*([\w+#.-]*)\s*$/.exec(line))) {
+      if ((m = /^(\s*)(`{3,}|~{3,})\s*([\w+#.-]*)[^`]*$/.exec(line))) {
         flushAll();
-        var code = []; i++;
-        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        var code = [], fence = m[2], pad = m[1].length; m = [m[0], m[3]]; i++;
+        while (i < lines.length) { // closed by the same marks, at least as many
+          var end = lines[i].trim(); if (end.length >= fence.length && end.split(fence.charAt(0)).join("") === "") break;
+          code.push(pad ? lines[i].replace(new RegExp("^\\s{0," + pad + "}"), "") : lines[i]); i++;
+        }
         i++;
         if (m[1] === "choices") { var opts = code.map(function (x) { return x.trim(); }).filter(Boolean);
           if (opts.length) { out.appendChild(choiceBlock(opts)); continue; } }
@@ -721,9 +739,9 @@
         if (!rest) { flushAll(); imgs.forEach(function (pth) { var nd = prevImgs[pth] || imageBlock(pth); nextImgs[pth] = nd; out.appendChild(nd); }); i++; continue; }
         imgs.forEach(function (pth) { pendingImgs.push(pth); });
       }
-      if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) {
+      if ((m = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(line))) {
         flushAll();
-        var h = document.createElement("h" + (m[1].length + 2));
+        var h = document.createElement("h" + Math.min(6, m[1].length + 2));
         addInline(h, m[2]);
         out.appendChild(h);
         i++; continue;
@@ -744,7 +762,7 @@
         }
         list = stack[stack.length - 1].el;
         var li = document.createElement("li");
-        addInline(li, ul ? ul[1] : ol[2]);
+        addInline(li, (ul ? ul[1] : ol[2]).replace(/^\[([ xX])\]\s+/, function (_, x) { return x === " " ? "\u2610 " : "\u2611 "; }));   // a to-do list
         list.appendChild(li);
         i++; continue;
       }
@@ -2548,7 +2566,7 @@
     agentPaint();
     messagesEl.textContent = "";
     messagesEl.classList.add("loading"); // no front-page flash while the chat loads
-    stick = true;
+    stick = true; settle();
     renderSessions(); paintBusy();
     var n = ++openSeq;   // coming back to a chat before its first load is done: only the newest load may draw
     return api.open_chat(id).then(function (data) {
@@ -2985,6 +3003,7 @@
   function picUrl(p) { return "data:" + p.media_type + ";base64," + p.data; }
   function renderThumbs() {
     var el = $("thumbs"); el.textContent = "";
+    $("composer").classList.toggle("has-att", !!(pics.length || docs.length));   // a picture or file alone can be sent too
     pics.forEach(function (p, i) {
       var d = document.createElement("div"); d.className = "th";
       var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Picture " + (i + 1);
@@ -4211,7 +4230,7 @@
     var images = pics.slice(), files = docs.filter(function (f) { return f.paste == null; }), shown = text;
     var blocks = docs.filter(function (f) { return f.paste != null; }).map(function (f) { return pasteBlock(f.paste); }).join("\n");
     if (editing) { editing = false; if (text) { text = "(edited) " + text; shown = text; } }
-    if (images.length && mode === "polish") { toast("Pictures work in Atlas, Quick and Local modes."); return; }
+    if (images.length && mode === "polish") { toast("Polish can't look at pictures. Choose another model for this."); return; }
     pics = []; docs = []; renderThumbs();
     var rawQuotes = quotes.slice(); quotes = []; renderQuotes();
     input.value = "";
@@ -4442,6 +4461,7 @@
 
   /* ---------- composer ---------- */
   function autoGrow() {
+    $("composer").classList.toggle("has-text", !!input.value.trim());   // also when the box is emptied without typing (a command)
     if (!input.value) { input.style.height = ""; return; } // empty: one row, whatever the hint text says
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 160) + "px";
@@ -6976,6 +6996,7 @@
   };
   window.atlasModels = {   // for the model menu
     on: function () { return !!(api && api.engine_state && api.engine_search); },
+    reload: function () { return loadModels(); },
     state: function () { return api.engine_state(); },
     search: function (q, start) { return api.engine_search(q, start || 0, !!settings.uncensored); },
     get: function (id, label) { return api.engine_do("get", id).then(function (r) { if (r && r.ok) watchGet(id, label); return r; }); },
@@ -6996,7 +7017,10 @@
         x.setAttribute("aria-label", btn + " " + title); x.addEventListener("click", function () { x.disabled = true; fn(); }); r.appendChild(x); }
       box.appendChild(r);
     }
-    function act(what, name, label) { return (what === "get" ? window.atlasModels.get(name, label) : what === "stop" && name !== "setup" ? window.atlasModels.stop(name) : api.engine_do(what, name)).then(paint, paint); }
+    function act(what, name, label) { return (what === "get" ? window.atlasModels.get(name, label) : what === "stop" && name !== "setup" ? window.atlasModels.stop(name) : api.engine_do(what, name)).then(function (r) {
+      if (r && r.ok === false) toast(what === "remove" ? "This model could not be removed. If it is answering right now, wait until it is done." : "That did not start. Please try again.");
+      paint.key = ""; paint();   // always draw again: a pressed button must never stay grey
+    }, function () { paint.key = ""; paint(); }); }
     function dlRow(title, small, id, dl, get) {
       if (dl && dl.running) row(title, dl.pct + "% downloaded", "Stop", false, function () { act("stop", id); }, dl.pct);
       else row(title, dl && dl.error ? dl.error : small, dl && dl.error ? "Try again" : "Get", false, get);
@@ -7049,7 +7073,7 @@
           if (!s.ready && !setting && (s.models.length || s.base_dl)) dlRow("Files to run models", "Needed once, small", "engine-vulkan", s.base_dl, function () { act("base"); });
           s.models.forEach(function (m) {
             var on = s.loaded === m.name, where = { card: "running now", both: "running now, partly on the processor (it is bigger than your card)", cpu: "running now on the processor (slow)" }[s.where];
-            row(m.name.split("/").pop().replace(/:latest$/, ""), gb(m.size) + (m.linked ? " · your own file" : "") + (on ? " · " + where : ""), m.own ? "Delete" : m.linked ? "Remove" : "", m.own, function () {
+            row(m.label || m.name.split("/").pop().replace(/:latest$/, ""), gb(m.size) + (m.linked ? " · your own file" : "") + (on ? " · " + where : ""), m.own ? "Delete" : m.linked ? "Remove" : "", m.own, function () {
               if (m.linked) { act("remove", m.name); return; }   // only off the list: the file stays
               askConfirm({ title: "Delete this model?", text: "It frees " + gb(m.size) + ". You can download it again later.", ok: "Delete", danger: true })
                 .then(function (yes) { paint.key = ""; if (yes) act("remove", m.name); else paint(); });
@@ -7423,12 +7447,19 @@
     }
     morePaint();
   }
+  var mGone = "";
+  function moreAgain() { mPainted = ""; moreTick(); }   // after a press: draw again, whatever came back
   function moreTick() {   // keeps the progress moving while the menu is open
     clearTimeout(mPoll); if (!M()) return;
     M().state().then(function (s) {
       var first = !mState; mState = s && s.models ? s : null;
       if (first && mState && search) { search.placeholder = "Search any model"; if (mq.length > 1 && !mRows && !mBusy) moreLook(false); }
       morePaint();
+      if (mState && isOpen()) { // a model that was deleted somewhere else leaves the menu
+        var here = {}; mState.models.forEach(function (m) { here["ol:" + m.name] = 1; });
+        var gone = Array.prototype.filter.call(menu.querySelectorAll('.mode-item[data-id^="ol:"]'), function (it) { return !here[it.dataset.id]; }).map(function (it) { return it.dataset.id; }).join();
+        if (gone && gone !== mGone) M().reload(); mGone = gone;
+      }
       var run = mState && mState.more.concat(mState.found || []).some(function (m) { return m.dl && m.dl.running; });
       if (isOpen()) mPoll = setTimeout(moreTick, run ? 1000 : 5000);
     }).catch(function () { /* no engine on this copy */ });
@@ -7459,8 +7490,8 @@
       else { sm.textContent = (m.size / 1e9).toFixed(1) + " GB" + (m.fit ? " · " : ""); if (m.fit) sm.appendChild(el("span", "mg-" + m.fit, MF[m.fit])); }
       b.title = m.label + (m.maker ? " by " + m.maker : ""); t.appendChild(b); t.appendChild(sm);
       r.appendChild(t);
-      if (on) r.appendChild(window.atlasDl(btn("mg-btn stop", "", "Stop downloading " + m.label, m.id, function (x) { x.disabled = true; M().stop(m.id).then(moreTick, moreTick); }), "Stop", d.pct));
-      else if (!no) r.appendChild(window.atlasDl(btn("mg-btn", "", (d && d.error ? "Try again " : "Get ") + m.label, m.id, function (x) { x.disabled = true; M().get(m.id, m.label).then(moreTick, moreTick); }), d && d.error ? "Try again" : "Get"));
+      if (on) r.appendChild(window.atlasDl(btn("mg-btn stop", "", "Stop downloading " + m.label, m.id, function (x) { x.disabled = true; M().stop(m.id).then(moreAgain, moreAgain); }), "Stop", d.pct));
+      else if (!no) r.appendChild(window.atlasDl(btn("mg-btn", "", (d && d.error ? "Try again " : "Get ") + m.label, m.id, function (x) { x.disabled = true; M().get(m.id, m.label).then(moreAgain, moreAgain); }), d && d.error ? "Try again" : "Get"));
       more.appendChild(r);
     });
     if (mq.length > 1) {
@@ -7623,7 +7654,7 @@
     void menu.offsetWidth; menu.classList.add("in"); // fade/slide in
     (function fitMenu() { // never let the list run above the top of the window: measure it as it will rest, shorten if needed
       menu.style.transition = "none"; menu.style.transform = "none"; menu.style.left = "";
-      var r0 = menu.getBoundingClientRect(), over = 10 - r0.top, side = r0.right - (window.innerWidth - 10);
+      var r0 = menu.getBoundingClientRect(), over = 48 - r0.top, side = r0.right - (window.innerWidth - 10);
       if (side > 0) menu.style.left = -Math.min(side, Math.max(0, r0.left - 10)) + "px"; // narrow window: slide left instead of running off the edge
       menu.style.transform = ""; void menu.offsetWidth; menu.style.transition = "";
       if (over > 0) menu.style.maxHeight = Math.max(160, menu.offsetHeight - over) + "px";

@@ -228,7 +228,7 @@ def changes(journal_dir, max_rows=200, max_files=12) -> list:
                 out.append(item)
                 continue
             rows = []
-            for group in difflib.SequenceMatcher(None, old, new, autojunk=False).get_grouped_opcodes(1):
+            for group in difflib.SequenceMatcher(None, old, new, autojunk=len(old) + len(new) > 6000).get_grouped_opcodes(1):
                 if rows:
                     rows.append(["gap", ""])
                 for tag, i1, i2, j1, j2 in group:
