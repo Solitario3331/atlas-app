@@ -1249,9 +1249,9 @@ def _site_stamp(folder, max_depth=3, limit=3000) -> float:
 
 
 def _site_pages(folder, max_depth=2, limit=40) -> list:
-    """The HTML pages of a website folder as '/'-paths relative to it: index first, then top-level pages, then deeper ones."""
-    out, stack = [], [(Path(folder), "", 0)]
-    while stack and len(out) < limit:
+    """The HTML pages of a website folder as '/'-paths relative to it: Home first, then in the order they were made."""
+    out, born, stack = [], {}, [(Path(folder), "", 0)]
+    while stack and len(out) < 400:
         cur, rel, depth = stack.pop()
         try:
             entries = sorted(os.scandir(cur), key=lambda e: e.name.lower())
@@ -1265,11 +1265,46 @@ def _site_pages(folder, max_depth=2, limit=40) -> list:
                     if depth < max_depth:
                         stack.append((Path(e.path), rel + e.name + "/", depth + 1))
                 elif e.name.lower().endswith((".html", ".htm")):
+                    st = os.stat(e.path)
+                    born[rel + e.name] = int(getattr(st, "st_birthtime", st.st_ctime))
                     out.append(rel + e.name)
             except OSError:
                 pass
-    out.sort(key=lambda r: (r.count("/"), r.rsplit("/", 1)[-1].lower() not in ("index.html", "index.htm"), r.lower()))
-    return out[:limit]
+    out = _page_order(folder, out, born)
+    out.sort(key=lambda r: r.lower() not in ("index.html", "index.htm"))   # Home in front, the rest keeps its order
+    return out[:1] + out[1:][-(limit - 1):] if len(out) > limit else out   # very many pages: the newest ones
+
+
+_PAGE_ORDER_LOCK = threading.Lock()
+
+
+def _page_order(folder, pages, born) -> list:
+    """Pages Atlas already knows keep their place, new ones go to the end. It is remembered, because saving a page
+    can make Windows believe the file is new, and its tab would jump."""
+    f = ROOT / "logs" / "page_order.json"
+    with _PAGE_ORDER_LOCK:
+        try:
+            book = json.loads(f.read_text(encoding="utf-8"))
+            book = book if isinstance(book, dict) else {}
+        except (OSError, ValueError):
+            book = {}
+        key = os.path.normcase(os.path.abspath(str(folder)))
+        old = book.get(key) if isinstance(book.get(key), list) else []
+        have = set(pages)
+        out = [p for p in old if p in have]
+        known = set(out)
+        out += sorted((p for p in pages if p not in known), key=lambda p: (born.get(p, 0), p.count("/"), p.lower()))
+        if out != old and len(out) > 1:
+            book.pop(key, None)
+            book[key] = out
+            try:
+                f.parent.mkdir(exist_ok=True)
+                tmp = f.with_suffix(".tmp")
+                tmp.write_text(json.dumps(dict(list(book.items())[-200:])), encoding="utf-8")
+                os.replace(tmp, f)
+            except OSError as exc:
+                _log("page order not saved: " + repr(exc))
+    return out
 
 
 def _to_recycle_bin(p) -> bool:
@@ -2932,7 +2967,7 @@ class Api:
             home = Path.home()
             found = []
             deadline = time.monotonic() + 1.5   # never block the app: a short, shallow look only
-            for folder in (DROP_DIR, ROOT / "chats" / "_dropped", ROOT / "chats", ROOT / "logs", home / "Aura",
+            for folder in (DROP_DIR, ROOT / "chats" / "_dropped", ROOT / "chats", ROOT / "logs", home / "Atlas", home / "Aura",
                            home / "Desktop", home / "Downloads", home / "Pictures", home / "Videos",
                            home / "Pictures" / "Screenshots", Path(tempfile.gettempdir())):
                 if time.monotonic() > deadline:
@@ -5770,8 +5805,8 @@ def _set_window_app_id(hwnd, icon: Path) -> None:
     fmt = guid(0x9F4C2855, 0x9F79, 0x4B39, (0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3))
     py = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     values = (  # relaunch details first, the id last (setting the id makes the taskbar read the rest)
-        (2, '"{}" "{}"'.format(py if py.exists() else sys.executable, ROOT / "app" / "app.py")),  # RelaunchCommand
-        (4, "Atlas"),                                                                  # RelaunchDisplayNameResource
+        (2, '"{}" "{}"{}'.format(py if py.exists() else sys.executable, ROOT / "app" / "app.py", " --tuner" if TUNER else "")),  # RelaunchCommand
+        (4, "Atlas Tuner" if TUNER else "Atlas"),                                                                  # RelaunchDisplayNameResource
         (3, str(icon) + ",0"),                                                        # RelaunchIconResource
         (5, _app_id()),                                                             # AppUserModel.ID
     )
