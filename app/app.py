@@ -1879,7 +1879,7 @@ def _ollama_models() -> list:
     try:
         import requests
         url = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
-        data = requests.get(url + "/api/tags", timeout=(0.4, 2)).json().get("models", [])   # Ollama off: give up fast
+        data = requests.get(url + "/api/tags", timeout=(3 if (ROOT / "ollama_url.txt").exists() else 0.4, 4)).json().get("models", [])   # Ollama off: give up fast; another PC over Wi-Fi may need a moment
         try:
             main = (ROOT / "model.txt").read_text(encoding="utf-8").strip() or "qwen3.8:27b"
         except OSError:
@@ -4599,7 +4599,7 @@ class Api:
     def update_stage(self) -> dict:
         """Quiet download of a new version; it is installed when Atlas closes. Never on the PC that publishes
         (it would overwrite work in progress)."""
-        if getattr(sys, "frozen", False) or (ROOT / "release" / "publish.json").exists():
+        if TUNER or getattr(sys, "frozen", False) or (ROOT / "release" / "publish.json").exists():
             return {"ok": False}
         info = self.check_update()
         if not info.get("newer"):
@@ -4630,6 +4630,8 @@ class Api:
             return {"ok": False, "status": "An update is already running."}
         try:
             files, self._upd_files = self._upd_files, None
+            if TUNER:   # the public version would wipe the newer copy made from the real Atlas
+                return {"ok": False, "status": "The Tuner updates itself when you close and reopen it."}
             if not files:
                 return {"ok": False, "status": "Nothing was downloaded yet. Please press Retry."}
             if CLOUD_ONLY:   # this copy keeps its own instructions (no local helper) and never gets the Qwen tools
@@ -4677,7 +4679,7 @@ class Api:
                     cmd = [sys.executable]
                 else:
                     cmd = [no_window.gui_python(), str(ROOT / "app" / "app.py")]
-                cmd += ["--updated", "--wait-pid={}".format(os.getpid())]
+                cmd += ["--updated", "--wait-pid={}".format(os.getpid())] + (["--tuner"] if TUNER else [])
                 proc = no_window.start_detached(cmd, str(ROOT))
                 deadline = time.time() + RESTART_WAIT_SECONDS
                 while time.time() < deadline:

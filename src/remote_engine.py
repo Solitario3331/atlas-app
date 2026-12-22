@@ -163,7 +163,8 @@ class RemoteEngine(local.Engine):
             return c["id"].lower() in names or c["repo"].lower() in repos
         return {
             "pc": self.pc, "away": away,
-            "have": [j for j, m in list(self.hub.items()) if m["repo"].lower() in repos] + [c["id"] for c in CATALOG if there(c)],
+            "have": ["hf:" + m["name"].split("/", 1)[1].rsplit(":", 1)[0] for m in have if m["name"].lower().startswith(("hf.co/", "huggingface.co/"))]
+                    + [j for j, m in list(self.hub.items()) if m["repo"].lower() in repos] + [c["id"] for c in CATALOG if there(c)],
             "found": [{"id": j, "label": self.hub[j]["label"].replace("-", " "), "size": sum(f[2] for f in self.hub[j]["files"]), "dl": dl(j)}
                       for j in list(self.jobs) if j in self.hub],
             "best": None, "fresh": "", "base_dl": None, "ready": True,
