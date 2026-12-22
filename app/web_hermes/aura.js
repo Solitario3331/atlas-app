@@ -126,6 +126,7 @@
     { id: "auto", label: "Haiku 5.5", tip: "Fastest, for light tasks (no thinking)", group: G_CLAUDE },
     { id: "qwen", label: "Qwen 3.8", tip: "Runs on this PC, free and private", group: G_PC }
   ];
+  var modelPc = "this PC";   // or the name of the PC that runs the local models
   var mode = "atlas";
   function isChatMode(m) { return m === "atlas" || m === "claude" || m === "auto" || m === "opus" || m === "fable"; } // Claude chats stream; the others run as jobs
   function isOlMode(m) { return String(m).indexOf("ol:") === 0; }                    // another model installed on this PC (Ollama)
@@ -151,12 +152,56 @@
   /* Scrolling: follow new text only while the user is at the bottom. */
   var stick = true;
   messagesEl.addEventListener("scroll", function () { /* follow new text only while you are (almost) at the bottom */
+    if (glide.raf) return;   // our own gliding is not you scrolling away
     stick = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 32;
   }, { passive: true });
   messagesEl.addEventListener("wheel", function (e) { if (e.deltaY < 0) stick = false; }, { passive: true }); /* scrolling up = stop following at once */
   messagesEl.addEventListener("touchmove", function () { stick = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 32; }, { passive: true });
+  var glide = { raf: 0, el: null, until: 0 };   // until: also a moment after the answer is done
+  function glideStop() { if (glide.raf) { cancelAnimationFrame(glide.raf); glide.raf = 0; } }
+  function glideGoal() { // the end, but never past the start of the text being followed
+    var end = messagesEl.scrollHeight - messagesEl.clientHeight, el = glide.el;
+    if (!el || !el.isConnected) return end;
+    var box = (el.closest && el.closest(".msg")) || el;
+    return Math.min(end, messagesEl.scrollTop + (box.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top) - 16);
+  }
+  function glideOn(el) { // move to the end in small steps, instead of a jump for every new line
+    glide.el = el || (glide.raf ? glide.el : null);
+    if (glide.raf) return;
+    (function step() {
+      glide.raf = 0;
+      if (!stick) return;
+      var d = glideGoal() - messagesEl.scrollTop;
+      if (d < 1) { if (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight >= 32) stick = false; return; }   // its first line is at the top: stay there to read
+      messagesEl.scrollTop += d > 900 ? d : Math.max(1, Math.min(d * .2, Math.max(11, d * .1)));
+      glide.raf = requestAnimationFrame(step);
+    })();
+  }
+  ["pointerdown", "touchstart"].forEach(function (ev) { messagesEl.addEventListener(ev, glideStop, { passive: true }); });
+  document.addEventListener("keydown", function (e) { if (/^(PageUp|Home|ArrowUp)$/.test(e.key)) glideStop(); }, true);
   function scrollDown(force) {
-    if (force || stick) { messagesEl.scrollTop = messagesEl.scrollHeight; stick = true; }
+    if (!force && stick && (busy || Date.now() < glide.until) && !calmMotion && !document.hidden) { glideOn(null); return; }
+    if (force || stick) { glideStop(); messagesEl.scrollTop = messagesEl.scrollHeight; stick = true; }
+  }
+  /* Something in the running work changes place (steps fold, a line goes away): everything slides to its new place. */
+  function flipFrom(el, dy) {
+    if (calmMotion || document.hidden || !el || !el.animate || Math.abs(dy) < 1.5 || Math.abs(dy) > 700) return;
+    el._flip = el.animate([{ transform: "translateY(" + dy + "px)" }, { transform: "none" }], { duration: 260, easing: "cubic-bezier(.3,.3,.2,1)" });
+  }
+  function calmly(change) {
+    if (calmMotion || document.hidden) return change();
+    var els = Array.prototype.slice.call(messagesEl.children, -14);
+    messagesEl.querySelectorAll(".hw.live > .hw-body > *, .hw.live .hw-grp.now > .hw-gbody > *").forEach(function (e) { els.push(e); });
+    var was = els.map(function (e) { var b = e.getBoundingClientRect(); return b.height ? b.top : null; });
+    var out = change(), moved = new Map();
+    els.forEach(function (e) { if (e._flip) { e._flip.cancel(); e._flip = null; } });
+    var now = els.map(function (e) { var b = e.isConnected ? e.getBoundingClientRect() : null; return b && b.height ? b.top : null; });
+    els.forEach(function (e, i) { if (was[i] !== null && now[i] !== null) moved.set(e, was[i] - now[i]); });
+    moved.forEach(function (dy, e) { // a part inside something that slides already comes along with it
+      var p = e.parentNode; while (p && p !== messagesEl && !moved.has(p)) p = p.parentNode;
+      flipFrom(e, dy - (p && moved.has(p) && Math.abs(moved.get(p)) <= 700 ? moved.get(p) : 0));
+    });
+    return out;
   }
   var settleUntil = 0;   // just after opening a chat its pictures still load and make it taller
   var settleTimer = 0;
@@ -170,6 +215,7 @@
   /* Following an answer: keep scrolling while it is short, but never past its START, so you can read it from the top. */
   function followAnswer(el) {
     if (!stick || !el) return;
+    if ((busy || Date.now() < glide.until) && !calmMotion && !document.hidden) { glideOn(el); return; }
     var box = (el.closest && el.closest(".msg")) || el;
     var bottom = messagesEl.scrollHeight - messagesEl.clientHeight;
     var topLimit = messagesEl.scrollTop + (box.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top) - 16;
@@ -983,6 +1029,12 @@
   /* ---------- messages ---------- */
   /* Answers glide in at a steady pace (fast replies used to land in big jumps). The text catches up quickly
      when a lot arrives at once, so it never falls far behind. */
+  function halfBold(t) { // bold text that is still being written: bold at once, its ** never shows
+    var i = t.lastIndexOf("\n") + 1, line = t.slice(i);
+    if (line.indexOf("`") >= 0 || (t.match(/^\s*(```|~~~)/gm) || []).length % 2) return t;
+    if (line.split("**").length % 2 === 0) { line = line.replace(/\*+$/, ""); return t.slice(0, i) + (line.split("**").length % 2 === 0 ? line.replace(/\s+$/, "") + "**" : line); }
+    return t;
+  }
   function smoothRender(el, text) {
     text = String(text || ""); el._target = text; el._raw = text;
     if (calmMotion || document.hidden) { renderRich(el, text); el._raw = text; el._shown = text.length; return; }
@@ -995,7 +1047,7 @@
       if (rem <= 0) { el._anim = 0; var q = el._after || []; el._after = []; q.forEach(function (f) { f(); }); return; }
       shown = Math.min(t.length, shown + Math.max(2, Math.ceil(rem / 9)));
       el._shown = shown;
-      renderRich(el, t.slice(0, shown)); el._raw = t;
+      renderRich(el, halfBold(t.slice(0, shown))); el._raw = t;
       var lp = el.querySelectorAll(".code pre"); if (lp.length) lp[lp.length - 1].scrollTop = 1e9;
       followAnswer(el);
       el._anim = requestAnimationFrame(step);
@@ -3288,7 +3340,9 @@
     var head = document.createElement("button"); head.type = "button"; head.className = "hw-head"; head.hidden = true;
     var body = document.createElement("div"); body.className = "hw-body";
     root.appendChild(head); root.appendChild(body);
-    head.addEventListener("click", function () { body.hidden = !body.hidden; root.classList.toggle("open", !body.hidden); });
+    var shut = null;
+    function shutNow() { if (shut) { shut.onfinish = null; shut.cancel(); shut = null; body.style.overflow = ""; body.hidden = true; } }
+    head.addEventListener("click", function () { shutNow(); body.hidden = !body.hidden; root.classList.toggle("open", !body.hidden); });
     var items = [], live = null, timer = 0, grp = null;
     function span(cls, text) { var e = document.createElement("span"); e.className = cls; e.textContent = text || ""; return e; }
     function group() {   // the steps since the model last said something
@@ -3309,7 +3363,7 @@
     function tidy() {   // while it works: only the last steps, finished thoughts step aside
       if (!grp) return;
       var rows = Array.prototype.filter.call(grp.body.children, function (r) {
-        var done = r.classList.contains("own-think") && !r.classList.contains("live"); r.classList.toggle("old", done); return !done;
+        var done = r.classList.contains("own-think") && !r.classList.contains("live") && !!r.nextElementSibling; r.classList.toggle("old", done); return !done;
       }), more = Math.max(0, rows.length - 4);
       rows.forEach(function (r, i) { r.classList.toggle("old", i < more); });
       var sm = grp.el.querySelector(".hw-gsum"); sm.hidden = !more;
@@ -3345,8 +3399,9 @@
     function closeGroup() {
       if (!grp) return;
       var g = grp; grp = null;
-      g.el.classList.remove("now", "all");
-      Array.prototype.forEach.call(g.body.children, function (r) { r.classList.remove("old"); });
+      var tall = root.isConnected && root.classList.contains("live") && !calmMotion && !document.hidden && g.its.length > 1 && g.body.animate ? g.body.offsetHeight : 0;
+      function plain() { g.el.classList.remove("now", "all"); Array.prototype.forEach.call(g.body.children, function (r) { r.classList.remove("old"); }); }
+      if (!tall) plain();
       g.el.querySelector(".hw-gsum").hidden = false;
       var took = g.its.reduce(function (n, it) { return n + (it.secs || 0); }, 0), thought = !g.its.some(function (it) { return it.info; });
       g.el.querySelector(".hw-gsum .hw-t").textContent = took >= 5 && !thought ? fmtDur(took) : "";
@@ -3354,7 +3409,10 @@
         while (g.body.firstChild) g.el.parentNode.insertBefore(g.body.firstChild, g.el);
         g.el.remove(); return;
       }
-      g.el.open = false;
+      if (tall) { // its steps fold up under the one line that stays
+        g.body.style.overflow = "hidden";
+        g.body.animate([{ height: tall + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 340, easing: "cubic-bezier(.4,0,.4,1)" }).onfinish = function () { g.body.style.overflow = ""; g.el.open = false; plain(); };
+      } else g.el.open = false;
       g.el.querySelector(".hw-gsum .hw-l").textContent = gsum(g, false); sumBad(g); g.shut = true;
     }
     function row(cls, label, hint, text, code, cat) {
@@ -3363,6 +3421,7 @@
       sm.appendChild(stepIcon(cat || "think")); sm.appendChild(span("hw-l", label)); sm.appendChild(span("hw-h", hint)); sm.appendChild(span("hw-t", ""));
       d.appendChild(sm);
       if (text) { var b = document.createElement(code ? "pre" : "div"); b.className = code ? "hw-code" : "hw-text"; b.textContent = text; d.appendChild(b); }
+      if (root.isConnected) d.classList.add("fresh");
       group().body.appendChild(d); return d;
     }
     function q(el, c) { return el.querySelector("." + c); }
@@ -3430,10 +3489,23 @@
         end(); closeGroup(); items.push({ k: "text", text: t });
         var d = document.createElement("div"); d.className = "hw-say"; renderRich(d, t); body.appendChild(d);
       },
+      say: function () { // what it says now, written right where it stays
+        end(); closeGroup();
+        var it = { k: "text", text: "" }, w = document.createElement("div"), b = document.createElement("div");
+        w.className = "msg assistant hw-say"; b.className = "bubble"; w.appendChild(b); body.appendChild(w);
+        items.push(it); b._item = it; return b;
+      },
       settle: function (secs) {
+        body.querySelectorAll(".hw-say.msg").forEach(function (w) { w.className = "hw-say"; if (w.firstChild) w.firstChild.className = ""; });   // folded away: no longer a message of its own
         if (live && live.it.draft) { clearInterval(timer); live.el.remove(); live = null; }
         end(); closeGroup();
-        root.classList.remove("live"); body.hidden = true; head.hidden = false;
+        var h = root.isConnected && !calmMotion && !document.hidden && body.animate ? body.offsetHeight : 0;
+        root.classList.remove("live"); head.hidden = false;
+        if (h) { // folds shut while you can still see it, so no hole opens
+          body.style.overflow = "hidden";
+          shut = body.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: Math.min(460, 240 + h / 4), easing: "cubic-bezier(.4,0,.2,1)" });
+          shut.onfinish = shutNow;
+        } else body.hidden = true;
         head.textContent = secs ? "Worked for " + fmtDur(secs) : "Worked";
       }
     };
@@ -3543,11 +3615,31 @@
       base = ""; cur = addBubble("assistant", ""); keepStatusLast();
     }
     var hw = null; // the work of a model shown as itself (thinking, steps, what it said in between)
-    function work() {
-      if (!hw) {
-        hw = workFold(); st.el.classList.add("quiet");   // the steps say what it does: the line below only needs the time
-        var a = turnAnchor(); if (a) a.after(hw.root); else messagesEl.appendChild(hw.root);
+    var saying = null; // the text it is writing now, inside that work
+    function openWork() {
+      if (!hw) { hw = workFold(); var a = turnAnchor(); if (a) a.after(hw.root); else messagesEl.appendChild(hw.root); }
+      return hw;
+    }
+    function sayLive(text) {
+      if (!saying) {
+        if (!text.trim()) return;
+        calmly(function () { saying = openWork().say(); keepStatusLast(); });
       }
+      if (pending && pending.el !== saying) flush();
+      saying._item.text = text; pending = { el: saying, text: text };
+      if (!raf) raf = requestAnimationFrame(flush);
+    }
+    function takeAnswer() { // the last thing it said is the answer: out of the work, a message of its own
+      var b0 = saying, it = b0._item, y = b0.getBoundingClientRect().top; saying = null;
+      hw.items.splice(hw.items.indexOf(it), 1); b0.parentNode.remove();
+      if (!hw.items.length) { hw.root.remove(); hw = null; }
+      var b = addBubble("assistant", ""), n = Math.min(b0._shown || 0, it.text.length);
+      renderRich(b, it.text.slice(0, n)); b._shown = n; smoothRender(b, it.text);
+      b._from = y; return b;
+    }
+    function work() {
+      openWork(); st.el.classList.add("quiet");   // the steps say what it does: the line below only needs the time
+      saying = null; base = "";
       // anything it already said was not the final answer: it goes into the work
       var n = hw.root.nextElementSibling;
       while (n) {
@@ -3597,7 +3689,17 @@
     }
     function finish(e) {
       if (finished) return;
+      glide.until = Date.now() + 900;
+      calmly(function () {
+        var y0 = cur && cur.isConnected ? cur.getBoundingClientRect().top : null;
+        finishNow(e);
+        if (!stick && y0 !== null && y0 - messagesEl.getBoundingClientRect().top < 40 && cur && cur.isConnected) messagesEl.scrollTop += cur.getBoundingClientRect().top - y0;   // the line above it went away: what you read stays put
+      });
+      if (cur && cur._from != null) { flipFrom(cur.closest(".msg"), cur._from - cur.getBoundingClientRect().top); cur._from = null; }
+    }
+    function finishNow(e) {
       if (raf) { cancelAnimationFrame(raf); flush(); } // draw the last text first
+      if (saying) cur = takeAnswer();
       if (cur && !String(cur._target || cur.textContent).trim() && cur.parentNode) cur.parentNode.remove(); // never leave an empty bubble (text that is still gliding in counts)
       if (kind === "aura") settleWork(e.t === "done" && !e.error && !e.note);
       // a job that streamed its answer (OpenRouter models) already shows it: put the final text into THAT bubble, do not add a second one
@@ -3627,15 +3729,16 @@
       if (!document.querySelector(".modal-back") && !termVisible() && !typingElsewhere()) focusInput();
     }
     function handle(e) {
-      if (e.t === "new_bubble") newBubble();
-      else if (e.t === "think") { st.phase("think"); if (st.go) st.go(); think(e, false); }
+      if (e.t === "new_bubble") { if (own) base = saying && saying._item.text.trim() ? saying._item.text.replace(/\s+$/, "") + "\n\n" : ""; else newBubble(); }
+      else if (e.t === "think") { st.phase("think"); if (st.go) st.go(); if (e.first) calmly(function () { think(e, false); }); else think(e, false); }
       else if (e.t === "draft") { work().draft(e); keepStatusLast(); }
       else if (e.t === "text") {
         endThink(); st.phase("write");
+        if (own) { sayLive(base + (e.text || "")); return false; }
         if (!cur) newBubble();
         pending = { el: cur, text: base + (e.text || "") };
         if (!raf) raf = requestAnimationFrame(flush);
-      } else if (e.t === "tool" || e.t === "step") { st.phase(e.kind || "work"); chip(e); keepStatusLast(); }
+      } else if (e.t === "tool" || e.t === "step") { st.phase(e.kind || "work"); calmly(function () { chip(e); keepStatusLast(); }); }
       else if (e.t === "failed") { if (hw) hw.failed(e.id); }
       else if (e.t === "result") dtResult(e.out);
       else if (e.t === "phase") { if (!stopAsked) { if (e.kind === "using") endThink(); st.phase(e.kind || "think"); } }
@@ -3656,7 +3759,7 @@
         timer = setTimeout(poll, delay);
       }).catch(function () { if (!finished) timer = setTimeout(poll, 600); });
     }
-    (run.items || []).forEach(function (it) { if (it.k === "think") think({ first: true, text: it.text }, true); else if (it.k === "text") cur = addBubble("assistant", it.text || ""); else { if (it.own) it.old = true; chip(it); if (it.out) dtResult(it.out); } });   // coming back: what already happened is shown as done
+    (run.items || []).forEach(function (it) { if (it.k === "think") think({ first: true, text: it.text }, true); else if (it.k === "text" && own) { if (it.text) { saying = openWork().say(); saying._item.text = it.text; renderRich(saying, it.text); saying._shown = it.text.length; } } else if (it.k === "text") cur = addBubble("assistant", it.text || ""); else { if (it.own) it.old = true; chip(it); if (it.out) dtResult(it.out); } });   // coming back: what already happened is shown as done
     keepStatusLast();
     v.start = function () { if (!finished && !v.live) { v.live = true; poll(); } return v; };
     v.stopped = function () { return !!stopAsked; };
@@ -6428,7 +6531,7 @@
       if (!list || !list.length) return;
       var keep = chatModes[currentId] || lastMode || mode;
       MODES = list.map(function (m) {
-        return { id: m.id, label: m.label, full: m.label, tip: m.desc || "", group: m.group || "",
+        return { id: m.id, label: m.label, full: m.label, tip: (m.desc || "").replace("this PC", modelPc), group: m.group || "",
                  meta: m.meta || "", compact: !!m.compact, think: !!m.think, effort: !!m.effort,
                  prov: m.provider || (m.group === "Anthropic" ? "Anthropic" : m.group === "Local" ? "Local" : m.group === "Atlas" ? "Atlas" : "") };
       });
@@ -6452,6 +6555,12 @@
       MODES.forEach(function (m) { if (m.id === "opus") setMode(m); });
     }).catch(noop);
     agentsLoad().then(function () { renderSessions(); agentPaint(); paintPlaceholder(); });
+    if (api.engine_state) api.engine_state().then(function (s) { // the models run on another PC: the tips say so
+      if (!s || !s.pc) return; modelPc = s.pc;
+      MODES.forEach(function (m) { m.tip = m.tip.replace("this PC", s.pc); });
+      Array.prototype.forEach.call($("pills").children, function (b) { b.title = b.title.replace("this PC", s.pc); });
+      $("pillHint").textContent = $("pillHint").textContent.replace("this PC", s.pc);
+    }).catch(noop);
     if (api.cloud_only) api.cloud_only().then(function (c) { // this PC has no local helper: Atlas mode only
       if (!c) { restored.then(loadModels); return; }
       window.atlasCloud = true;
@@ -7004,7 +7113,8 @@
   };
   function localModels(sec) {
     var box = sec.querySelector(".lm-list"), note = sec.querySelector(".mem-note"), timer = 0, had = "", found = null, asked = 0;
-    var form = sec.querySelector("form"), inp = form.querySelector("input"), go = form.querySelector("button"), FIT = { good: "runs well on this PC", slow: "slow on this PC", no: "too big for this PC", "new": "needs a newer Atlas" };
+    var form = sec.querySelector("form"), inp = form.querySelector("input"), go = form.querySelector("button"), FIT = fitWords("this PC");
+    function fitWords(pc) { return { good: "runs well on " + pc, slow: "slow on " + pc, no: "too big for " + pc, "new": "needs a newer Atlas" }; }
     function gb(n) { return (n / 1e9).toFixed(1) + " GB"; }
     function row(title, small, btn, danger, fn, pct, main) {
       var r = document.createElement("div"); r.className = "set-row";
@@ -7063,7 +7173,8 @@
       api.engine_state().then(function (s) {
         if (!s || !s.models) return;
         sec.hidden = false;
-        note.textContent = (s.card ? "Runs on your " + s.card.replace("NVIDIA GeForce ", "") + "." : "Runs on your processor, so small models work best.") +
+        var pc = s.pc || "this PC"; FIT = fitWords(pc);
+        note.textContent = s.pc ? (s.away ? pc + " does not answer. It must be on, and on the same Wi-Fi." : "Models download to " + pc + " and run on its " + (s.card || "graphics card").replace("NVIDIA GeForce ", "") + ". Free and private.") : (s.card ? "Runs on your " + s.card.replace("NVIDIA GeForce ", "") + "." : "Runs on your processor, so small models work best.") +
           " Free, private, and works without internet.";
         var key = JSON.stringify([s, found]), names = s.models.map(function (m) { return m.name; }).join();
         if (key !== paint.key) {
@@ -7086,15 +7197,15 @@
           if (found) {
             var h = document.createElement("p"); h.className = "lm-h"; h.textContent = found.error || "From Hugging Face"; box.appendChild(h);
             found.rows.forEach(function (m) {
-              var got = (s.have || []).indexOf(m.id) >= 0, small = "by " + m.maker + " · " + gb(m.size) + " · " + (got ? "on this PC" : FIT[m.fit] + (m.fit === "good" && m.size < 3.5e9 ? " · small, for simple questions" : ""));
+              var got = (s.have || []).indexOf(m.id) >= 0, small = "by " + m.maker + " · " + gb(m.size) + " · " + (got ? "on " + pc : FIT[m.fit] + (m.fit === "good" && m.size < 3.5e9 ? " · small, for simple questions" : ""));
               if (got || ((m.fit === "no" || m.fit === "new") && !dls[m.id])) row(m.label, small);
               else dlRow(m.label, small, m.id, dls[m.id], function () { act("get", m.id, m.label); });
             });
           }
           s.more.filter(function (m) { return !found || (m.dl && m.dl.running); }).filter(function (m) { return (m.fit !== "no" || m.dl) && !(b && b.id === m.id && !m.dl); }).forEach(function (m) {
-            dlRow(m.label, m.note + " · " + gb(m.size) + (m.fit === "slow" ? " · slow on this PC" : ""), m.id, m.dl, function () { act("get", m.id, m.label); });
+            dlRow(m.label, m.note + " · " + gb(m.size) + (m.fit === "slow" ? " · slow on " + pc : ""), m.id, m.dl, function () { act("get", m.id, m.label); });
           });
-          if (!found && api.engine_add) row("Add a model file", "A .gguf file you already have. It stays where it is.", "Choose", false, addFile);
+          if (!found && api.engine_add && !s.pc) row("Add a model file", "A .gguf file you already have. It stays where it is.", "Choose", false, addFile);
           if (had && had !== names ) loadModels();
           had = names || "-";
         }
@@ -7425,7 +7536,8 @@
   function setFavs(list) { try { localStorage.setItem(FAV_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ } }
   /* ---- any model: what you type is also looked up on Hugging Face, each with a Get button ---- */
   var more = document.createElement("div"); more.className = "mode-get"; more.hidden = true;
-  var MF = { good: "runs well on this PC", slow: "works, but slow on this PC", no: "too big for this PC", "new": "needs a newer Atlas" };
+  function mPc() { return (mState && mState.pc) || "this PC"; }   // the PC that runs the models (the wife's Atlas uses another one)
+  function MF(fit) { var t = { good: "runs well on ", slow: "works, but slow on ", no: "too big for " }[fit]; return t ? t + mPc() : "needs a newer Atlas"; }
   var mq = "", mState = null, mRows = null, mNext = 0, mErr = "", mHid = 0, mBusy = false, mSeq = 0, mTimer = 0, mPoll = 0, mPainted = "";
   function M() { return window.atlasModels && window.atlasModels.on() ? window.atlasModels : null; }
   function moreFits() { return (!provFilter || provFilter === "Local") && !kindFilter; }
@@ -7470,24 +7582,26 @@
     if (!show) return;
     var dls = {}, had = {}, rows = [], title;
     s.more.concat(s.found || []).forEach(function (m) { dls[m.id] = m.dl; }); (s.have || []).forEach(function (k) { had[k] = 1; });
-    if (mq.length > 1) { title = "Not on this PC yet"; rows = (mRows || []).filter(function (m) { return !had[m.id]; }); }
+    if (mq.length > 1) { title = "Not on " + mPc() + " yet"; rows = (mRows || []).filter(function (m) { return !had[m.id]; }); }
     else {
       title = "Get more, free";
       rows = (s.found || []).filter(function (m) { return !had[m.id]; }).concat(s.more.filter(function (m) { return m.dl || m.fit === "good"; }).reverse());
     }
-    var key = JSON.stringify([title, rows, dls, mBusy, mErr, mNext, mHid, mq.length > 1]); if (key === mPainted && more.children.length) return; mPainted = key;
+    if (s.away) { title = "Local models"; rows = []; }
+    var key = JSON.stringify([s.away, title, rows, dls, mBusy, mErr, mNext, mHid, mq.length > 1]); if (key === mPainted && more.children.length) return; mPainted = key;
     var focused = more.contains(document.activeElement) ? document.activeElement.dataset.key : "";
     more.textContent = "";
     function el(tag, cls, text) { var e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; }
     function btn(cls, text, label, id, fn) { var b = el("button", cls, text); b.type = "button"; b.dataset.key = id; b.setAttribute("aria-label", label); b.addEventListener("click", function (e) { e.stopPropagation(); fn(b); }); return b; }
-    if (rows.length || mBusy || mErr || mq.length > 1) more.appendChild(el("div", "mg-title", title));
+    if (s.away || rows.length || mBusy || mErr || mq.length > 1) more.appendChild(el("div", "mg-title", title));
+    if (s.away) { more.appendChild(el("div", "mg-note", mPc() + " does not answer. It must be on, and on the same Wi-Fi.")); return; }
     rows.forEach(function (m) {
       var d = dls[m.id], on = d && d.running, no = (m.fit === "no" || m.fit === "new") && !d;
       var r = el("div", "mg-row" + (no ? " no" : "")), t = el("div", "mg-main"), b = el("b", "", m.label), sm = el("small", "");
       if (window.atlasLogo) r.appendChild(window.atlasLogo("hf:" + m.label, m.label));
       if (on) sm.textContent = "Downloading, " + d.pct + "%. Keep Atlas open.";
       else if (d && d.error) sm.textContent = d.error;
-      else { sm.textContent = (m.size / 1e9).toFixed(1) + " GB" + (m.fit ? " · " : ""); if (m.fit) sm.appendChild(el("span", "mg-" + m.fit, MF[m.fit])); }
+      else { sm.textContent = (m.size / 1e9).toFixed(1) + " GB" + (m.fit ? " · " : ""); if (m.fit) sm.appendChild(el("span", "mg-" + m.fit, MF(m.fit))); }
       b.title = m.label + (m.maker ? " by " + m.maker : ""); t.appendChild(b); t.appendChild(sm);
       r.appendChild(t);
       if (on) r.appendChild(window.atlasDl(btn("mg-btn stop", "", "Stop downloading " + m.label, m.id, function (x) { x.disabled = true; M().stop(m.id).then(moreAgain, moreAgain); }), "Stop", d.pct));
