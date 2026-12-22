@@ -2605,6 +2605,14 @@
     paintPlaceholder();
   }
   var openSeq = 0;
+  function chatLost(id) {   // a deleted chat (from an old notification, or back/forward): stay where you were, no dead end
+    if (sessions.some(function (s) { return s.id === id; })) { addBubble("assistant", "This chat could not be opened.", "error"); return; }
+    toast("That chat is not here anymore.");
+    navBack = navBack.filter(function (x) { return x !== id; }); navFwd = navFwd.filter(function (x) { return x !== id; });
+    currentId = "";
+    var to = navBack.pop();
+    if (to) openSession(to); else newChat();
+  }
   function openSession(id) {
     if (currentId && currentId === incogId && id !== incogId) { navBack = navBack.filter(function (x) { return x !== incogId; }); chatGone(incogId); incogId = ""; }
     if (!navStep && currentId && currentId !== id && currentId !== incogId) { navBack.push(currentId); if (navBack.length > 50) navBack.shift(); navFwd = []; }
@@ -2623,7 +2631,7 @@
     var n = ++openSeq;   // coming back to a chat before its first load is done: only the newest load may draw
     return api.open_chat(id).then(function (data) {
       if (currentId !== id || n !== openSeq) return;
-      if (!data || data.error) { addBubble("assistant", "This chat could not be opened.", "error"); return; }
+      if (!data || data.error) { chatLost(id); return; }
       var all = data.messages || [], cut = Math.max(0, all.length - 40);
       all.slice(cut).forEach(showStored); // what you see first is drawn at once
       if (cut) olderIn(id, all.slice(0, cut)); else { workRestore(id); whoRestore(id); changesRestore(id); }
