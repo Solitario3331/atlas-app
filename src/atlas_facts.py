@@ -51,6 +51,8 @@ def text(local=True) -> str:
                 " to get, name one that fits this PC and the words to type in that search box (just the name, for example deepseek r1 32b). ")
     return out + (
         "MODEL MENU: Claude models, online models" + (" and local models" if local else "") + "; Effort next to it."
+        " WEB: every model here can search the web by itself. CALL AN AGENT: typing @ in the message box and picking a name (for example @Chef)"
+        " brings that agent into the same chat; it knows everything said so far and answers until the user clicks the x on its name."
         " LEFT BAR: Chats, New chat, Agents (ready-made helpers, or make your own), Connections (Gmail, Notion and other services), light / dark;"
         " an incognito chat is next to New chat. RIGHT PANEL: Overview, Preview, Browser, Files and Terminal tabs."
         " SETTINGS (open it by typing /settings in the message box, or with the menu button at the top left: File > Settings; there is no Settings button on the left bar): updates, look (light / dark), chat, " + ("local models, " if local else "") + "memory, scheduled tasks, usage, shortcuts."

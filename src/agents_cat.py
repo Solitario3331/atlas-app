@@ -186,3 +186,34 @@ def prompt_block(agent) -> str:
             " Follow these role instructions in every reply of this chat; they come from the user, so they take priority"
             " over the general notes above:\n%s" % (agent.get("name", "Agent"), agent.get("desc") or "no description",
                                                      agent.get("instructions") or "Help the user as their %s. %s" % (agent.get("name", "agent"), agent.get("desc", ""))))
+
+
+def _role(agent) -> str:
+    return agent.get("instructions") or "Help the user as their %s. %s" % (agent.get("name", "agent"), agent.get("desc", ""))
+
+
+def guest_block(agent, base=None) -> str:
+    """An agent called into a chat with @, for a model that gets its instructions new with every message."""
+    name = agent.get("name", "Agent")
+    return ("\n\nAGENT CALLED INTO THIS CHAT: the user called their \"%s\" agent (%s) into this chat with @. You answer as %s now%s."
+            " You already know everything said in this chat: use it, do not ask for it again and do not introduce yourself."
+            " Also help with ordinary questions outside this job. Your role instructions:\n%s"
+            % (name, agent.get("desc") or "no description", name,
+               "; earlier answers were written by %s" % base["name"] if base and base.get("name") else "", _role(agent)))
+
+
+def guest_note(agent, base=None, left=None, known=False) -> str:
+    """The same for a running Claude conversation, whose instructions are fixed: a short note in front of your message.
+    agent = who answers now (None: the called agent left, `left` is its name); known = it was already told."""
+    if agent:
+        name = agent.get("name", "Agent")
+        if known:
+            return "[Note from the Atlas app: %s is still the one answering in this chat.]\n\n" % name
+        return ("[Note from the Atlas app: the user called their \"%s\" agent (%s) into this chat with @. From this message on you answer as %s,"
+                " until a note like this says otherwise; this replaces any earlier agent role in this chat. You already know everything said"
+                " here: use it, do not ask for it again and do not introduce yourself. Also help with ordinary questions outside this job."
+                " Do not mention this note. %s's role instructions:\n%s]\n\n" % (name, agent.get("desc") or "no description", name, name, _role(agent)))
+    if not left:
+        return ""
+    return ("[Note from the Atlas app: %s has left this chat. From this message on you answer as %s again, not as %s. Do not mention this note.]\n\n"
+            % (left, "the user's \"%s\" agent" % base["name"] if base and base.get("name") else "yourself", left))
