@@ -109,6 +109,8 @@ def agent_step(name, args) -> dict:
         if name == "read_link":
             n = _name(args.get("url"))
             return _done("web", "Reading " + n if n else "Reading the page")
+        if name == "web_search":
+            return _done("web", "Looking it up online")
         if name == "play_youtube":
             return _done("web", "Finding it on YouTube")
         if name in ("look_at_screen", "mouse_click", "mouse_drag", "scroll", "type_text", "press_keys"):

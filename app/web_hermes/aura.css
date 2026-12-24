@@ -2648,12 +2648,13 @@ summary.hw-line:hover .hw-l { color: var(--hi); }
 .tr-it.doing { color: var(--hi); }
 .tr-it.doing .tr-mk { border-color: var(--acc); border-right-color: transparent; animation: trSpin 1s linear infinite; }
 @keyframes trSpin { to { transform: rotate(360deg); } }
+.tr-spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--acc); border-right-color: transparent; animation: trSpin 1s linear infinite; }
 #tray #queueBar { padding: 0 6px; gap: 0; }
 #tray #queueBar:not([hidden]) { padding: 3px 6px; }
 #tray #queueBar .q-row { border: 0; border-radius: 7px; padding: 3px 4px 3px 8px; background: transparent; }
 #tray #queueBar .q-row:hover { background: var(--hover); }
 #trayRows:not(:empty) + #queueBar:not([hidden]) { border-top: 1px solid var(--line); }
-@media (prefers-reduced-motion: reduce) { #tray, .tr-ring-fg, .tr-chev { transition: none; } .tr-it.doing .tr-mk { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #tray, .tr-ring-fg, .tr-chev { transition: none; } .tr-it.doing .tr-mk, .tr-spin { animation: none; } }
 /* ---------- agents (Hermes-like): page, agent page, instructions, create dialog, chat chip, agent welcome ---------- */
 #agentsView { --ag-display: "Oswald", var(--font-ui); --ag-signal: "Geist Mono", ui-monospace, monospace;
   position: absolute; left: 0; right: 0; bottom: 0; top: var(--strip); z-index: 40; overflow-y: auto; background: var(--bg); }
@@ -3260,3 +3261,47 @@ body.drag #dropOver { display: grid; }
 .hw-say.msg p { margin-bottom: 0; }
 .hw-say.msg .bubble { font-size: var(--fs-base); }
 @media (prefers-reduced-motion: no-preference) { .hw.live .hw-row.fresh { animation: hwFresh .22s ease-out; } @keyframes hwFresh { from { opacity: 0; } } }
+
+/* ---------- @agent: menu, name tag in the message box, the quiet line in the chat ---------- */
+#atMenu { position: fixed; z-index: 9000; overflow-y: auto; padding: 4px; background: var(--overlay); border: 1px solid var(--line2); border-radius: var(--r3); box-shadow: var(--shadow); }
+.at-item { display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: var(--r2); cursor: pointer; }
+.at-item:hover { background: var(--hover); }
+.at-item.sel { background: var(--active); }
+.at-item .ag-av { flex: none; }
+.at-t { min-width: 0; flex: 1; }
+.at-t b, .at-t small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.35; }
+.at-t b { font-size: 13px; font-weight: 500; color: var(--hi); }
+.at-t small { font-size: 12px; color: var(--dim); }
+#guestChip { flex: none; display: inline-flex; align-items: center; gap: 7px; max-width: 200px; height: 28px; padding: 0 4px 0 5px; border-radius: var(--pill); background: var(--raised); color: var(--hi); font-size: 12.5px; font-weight: 500; }
+#guestChip[hidden] { display: none; }
+#guestChip .gc-n { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#guestChip button { flex: none; width: 20px; height: 20px; padding: 0; display: grid; place-items: center; border-radius: 50%; background: none; color: var(--dim); cursor: pointer; }
+#guestChip button:hover { color: var(--hi); background: var(--hover); }
+#guestChip button svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.ag-line { align-self: center; font-size: 12px; color: var(--dim); }
+.who-line.ag b { font-weight: 500; color: var(--hi); }
+.who-line.ag span:last-child { color: var(--dim); font-weight: 400; }
+
+/* ---------- soft edges: text melts away at the top and bottom of the chat and the chat list, only where there is more to scroll to ----------
+   The text itself fades (no coloured strip on top), so it is right on any background. The scrollbar at the right stays whole. */
+@property --edge-t { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --edge-b { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes edgeTop { from { --edge-t: 0px; } to { --edge-t: var(--edge-top, 28px); } }
+@keyframes edgeBottom { from { --edge-b: var(--edge-bot, 44px); } to { --edge-b: 0px; } }
+@supports (animation-timeline: scroll()) {
+  #messages, #sessionList {
+    -webkit-mask: linear-gradient(#000, #000) right / 9px 100% no-repeat, linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent);
+    mask: linear-gradient(#000, #000) right / 9px 100% no-repeat, linear-gradient(transparent, #000 var(--edge-t), #000 calc(100% - var(--edge-b)), transparent);
+    animation: edgeTop linear both, edgeBottom linear both !important;   /* follows the scrolling, nothing moves by itself: also with reduced motion */
+    animation-timeline: scroll(self), scroll(self) !important;
+    animation-range: 0px 28px, calc(100% - 44px) 100% !important;
+  }
+  #sessionList { --edge-top: 18px; --edge-bot: 36px; }
+}
+
+/* ---------- quiet steps: what it did steps back behind the answer, full strength under the mouse. Running, failed and opened steps stay clear ---------- */
+.hw-head, .hw-gsum:not(:has(.hw-b:not(:empty))), .hw-row:not(.live, .bad, [open]) > .hw-line, .progress.done { opacity: var(--quiet, .72); }
+.hw-head:hover, .hw-head:focus-visible, .hw-grp:hover .hw-line, .hw-row:hover > .hw-line, .hw-line:focus-visible, .progress.done:hover, .progress.done:focus-within { opacity: 1 !important; }
+.hw-grp:hover .hw-row:not(.live) .hw-l, .hw-row:not(.live):hover .hw-l { color: var(--mute); }
+.hw-row:not(.live) > summary.hw-line:hover .hw-l { color: var(--hi); }
+:root.is-light { --quiet: .85; }

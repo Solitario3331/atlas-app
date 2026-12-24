@@ -956,7 +956,7 @@
     return IDEAS[idx];
   }
   function paintPlaceholder() {
-    var want, ag = typeof chatAgent === "object" && chatAgent ? agentFor(currentId) : null;
+    var want, ag = typeof chatAgent === "object" && chatAgent ? guestOf[currentId] || agentFor(currentId) : null;
     if (ag) { emptyIdea = ""; want = (messagesEl.querySelector(".msg") ? "Reply to " : "Ask ") + ag.name + "…"; }   // an agent chat: no random idea
     else if (messagesEl.querySelector(".msg")) { emptyIdea = ""; want = basePlaceholder.replace(/^Message (Aura|Atlas)/, "Reply to Atlas"); }
     else { if (!emptyIdea) emptyIdea = pickIdea(); want = emptyIdea; }
@@ -1616,7 +1616,7 @@
   var AG_COLORS = [["#4f7cff", "#7a5cff"], ["#e0628f", "#ff9a62"], ["#2fb37c", "#1fc2c2"], ["#f0a43a", "#ff6a3d"],
                    ["#9a6bff", "#5b8cff"], ["#12b3c4", "#3ddc97"], ["#c471f5", "#fa71cd"], ["#5b6170", "#a3a9b8"]];
   var AG_CATS = [["all", "All"], ["mine", "Yours"], ["work", "Work"], ["learn", "Learn"], ["life", "Life"], ["create", "Create"]];
-  var agents = [], chatAgent = {}, agv = null, agCat = "all", agQuery = "";
+  var agents = [], chatAgent = {}, guestOf = {}, agv = null, agCat = "all", agQuery = "";
   /* ---------- agent art: every agent gets its own engraved celestial medallion (globe, rings, armillary sphere,
      moon, sun, orbits, spiral, constellation), drawn once on a canvas in its colours and kept as a picture. ---------- */
   var AG_MOTIFS = ["globe", "rings", "armillary", "moon", "sun", "orbits", "spiral", "stars"];
@@ -2171,9 +2171,7 @@
     right.appendChild(agPanel("Who it is", null, [
       setRow("Instructions", "What it is told at the start of every chat", "", function () { agentInstr(a); }),
       setRow("Name and picture", a.builtin ? "Make a copy to change it" : "", a.name, edit)]));
-    var full = typeof isChatMode !== "function" || isChatMode(a.model);
-    right.appendChild(agPanel("What it can use", null, [full ? setRow("Everything Atlas can do", "Web, files and commands, the preview panel, pictures and reminders", "On")
-                                                           : setRow("Chat", "This model answers in the chat. Pick a Claude model for web, files and PC work", "Chat only")]));
+    right.appendChild(agPanel("What it can use", null, [setRow("Everything Atlas can do", "Web, files and commands, the preview panel, pictures and reminders", "On")]));
     if (a.starters && a.starters.length) {   // the questions as ice glass pills; one click starts the chat
       var sec = agEl("section", "ag-section ag-asks"), h = agEl("h3", "ag-sec"); h.appendChild(agEl("span", "", "Try asking")); sec.appendChild(h);
       var pl = agEl("div", "ag-askpills");
@@ -2401,6 +2399,7 @@
       api.agent_delete(a.id).then(function (r) {
         if (!r || !r.ok) { toast("Could not delete this agent."); return; }
         Object.keys(chatAgent).forEach(function (k) { if (chatAgent[k] && chatAgent[k].id === a.id) delete chatAgent[k]; });
+        Object.keys(guestOf).forEach(function (k) { if (guestOf[k] && guestOf[k].id === a.id) guestSet(k, null); });
         agentsLoad().then(function () { if (agv) agentsHome(); agentPaint(); renderSessions(); toast(a.name + " was deleted."); });
       });
     });
@@ -2450,6 +2449,121 @@
       setTimeout(function () { fl.style.transition = ""; fl.style.transformOrigin = ""; }, 650);
     } else { fl.classList.remove("in"); void fl.offsetWidth; fl.classList.add("in"); }   // an older agent chat: a small pop
   }
+  /* ---------- @agent: call an agent into the chat you are in. Type @, pick a name; it answers until you click its x ---------- */
+  function guestSet(sid, a) { guestOf[sid] = a || null; if (sid === currentId) { guestPaint(); paintPlaceholder(); } }
+  function guestPaint() {   // the name tag in the message box
+    var a = guestOf[currentId], own = $("agentChip"), tag = $("guestChip");
+    if (!tag) {
+      if (!own) return;
+      tag = agEl("span"); tag.id = "guestChip"; own.parentNode.insertBefore(tag, own.nextSibling);
+    }
+    tag.textContent = ""; tag.hidden = !a; own.hidden = !!a || !agentFor(currentId);
+    if (!a) return;
+    tag.appendChild(agentAvatar(a, "xs")); tag.appendChild(agEl("span", "gc-n", a.name));
+    var x = agEl("button"); x.type = "button"; x.title = "Send " + a.name + " away"; x.setAttribute("aria-label", x.title);
+    x.innerHTML = agSvg('<path d="M7 7l10 10M17 7L7 17"/>');
+    x.addEventListener("click", guestLeave);
+    tag.appendChild(x);
+  }
+  function guestPick(a) {
+    var base = agentFor(currentId);
+    guestSet(currentId, base && base.id === a.id ? null : a);
+  }
+  function guestLeave() {
+    var sid = currentId, idle = !busy;
+    guestSet(sid, null);
+    if (idle) guestSay("");   // while an answer still comes, the line waits for your next message
+    if (idle && api && api.guest_set) api.guest_set(sid, "").catch(noop);
+    focusInput();
+  }
+  function guestLine(to, from) {   // the quiet line between two messages
+    var base = agentFor(currentId), a = to ? agentById(to) : null, l = agEl("div", "ag-line");
+    l.dataset.to = to || "";
+    l.textContent = to ? ((a && a.name) || "Agent") + " joined" : base ? "Back to " + base.name : (from || "Agent") + " left";
+    return l;
+  }
+  function guestSay(to) {   // says who answers from here on, if that changed since your last message
+    var us = messagesEl.querySelectorAll(".msg.user"), last = us[us.length - 1], ls = messagesEl.querySelectorAll(".ag-line"), line = ls[ls.length - 1];
+    if (line && last && !(last.compareDocumentPosition(line) & 4)) line = null;   // it belongs to an earlier message
+    if (line) line.remove();
+    var was = last ? last.dataset.agent || "" : "";
+    if (was !== (to || "")) { messagesEl.appendChild(guestLine(to, last && last.dataset.by)); scrollDown(); }
+  }
+  function guestMark(bubble, a) { var m = bubble && bubble.closest(".msg"); if (m && a) { m.dataset.agent = a.id; m.dataset.by = a.name; } }
+  function guestLines() {   // an opened chat: the lines are drawn from the messages
+    var was = "", by = "";
+    Array.prototype.forEach.call(messagesEl.querySelectorAll(".msg.user"), function (u) {
+      var id = u.dataset.agent || "", p = u.previousElementSibling;
+      if (id !== was && !(p && p.classList.contains("ag-line"))) {
+        var l = guestLine(id, by); if (id && !agentById(id)) l.textContent = (u.dataset.by || "Agent") + " joined";
+        u.before(l);
+      }
+      was = id; by = u.dataset.by || "";
+    });
+  }
+  /* the menu that opens while you type @ (only at the start of a word, so an email address never opens it) */
+  var atEl = null, atItems = [], atSel = 0, atFrom = -1;
+  function atHide() { if (atEl) { atEl.remove(); atEl = null; } atItems = []; atSel = 0; atFrom = -1; }
+  function atPick(a) {
+    var v = input.value, end = input.selectionStart, pre = v.slice(0, atFrom), post = v.slice(end);
+    if (/\s$/.test(pre) || !pre) post = post.replace(/^ /, "");
+    atHide();
+    input.value = pre + post; autoGrow(); input.dispatchEvent(new Event("input", { bubbles: true }));
+    focusInput(); input.setSelectionRange(pre.length, pre.length);
+    guestPick(a);
+  }
+  function atShow() {
+    var m = input.selectionStart === input.selectionEnd && /(^|\s)@([^\s@][^@\n]{0,24})?$/.exec(input.value.slice(0, input.selectionStart));
+    if (!m) { atHide(); return; }
+    if (!agents.length) { if (!atShow.asked) { atShow.asked = true; agentsLoad().then(atShow); } return; }
+    var q = (m[2] || "").toLowerCase(), base = agentFor(currentId), now = guestOf[currentId];
+    var list = agents.filter(function (a) {
+      if (now ? now.id === a.id : base && base.id === a.id) return false;   // already the one answering
+      var n = a.name.toLowerCase();
+      return !q || n.indexOf(q) === 0 || n.split(/[\s&]+/).some(function (w) { return w && w.indexOf(q) === 0; });
+    }).sort(function (a, b) { return (a.builtin ? 1 : 0) - (b.builtin ? 1 : 0) || (b.name.toLowerCase().indexOf(q) === 0) - (a.name.toLowerCase().indexOf(q) === 0); });
+    if (!list.length) { atHide(); return; }
+    atItems = list; atFrom = m.index + m[1].length;
+    if (atSel >= list.length) atSel = 0;
+    if (!atEl) {
+      atEl = agEl("div"); atEl.id = "atMenu"; atEl.setAttribute("role", "listbox"); atEl.setAttribute("aria-label", "Call an agent");
+      document.body.appendChild(atEl);
+    }
+    atEl.textContent = "";
+    list.forEach(function (a, i) {
+      var row = agEl("div", "at-item" + (i === atSel ? " sel" : "")); row.setAttribute("role", "option"); row.setAttribute("aria-selected", i === atSel ? "true" : "false");
+      row.appendChild(agentAvatar(a, "sm"));
+      var t = agEl("span", "at-t"); t.appendChild(agEl("b", "", a.name)); t.appendChild(agEl("small", "", a.desc || "Your own agent.")); row.appendChild(t);
+      row.addEventListener("mousedown", function (e) { e.preventDefault(); atPick(a); });
+      atEl.appendChild(row);
+    });
+    var r = $("composer").getBoundingClientRect();
+    atEl.style.left = r.left + "px"; atEl.style.width = Math.min(360, r.width) + "px"; atEl.style.bottom = (window.innerHeight - r.top + 8) + "px";
+    atEl.style.maxHeight = Math.max(120, Math.min(300, r.top - 60)) + "px";
+    var sel = atEl.querySelector(".sel"); if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: "nearest" });
+  }
+  input.addEventListener("input", function () { atSel = 0; atShow(); });
+  input.addEventListener("click", atShow);
+  input.addEventListener("keydown", function (e) {   // runs before the normal Enter and Esc handling
+    if (!atEl) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      atSel = (atSel + (e.key === "ArrowDown" ? 1 : -1) + atItems.length) % atItems.length; atShow();
+    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.isComposing)) {
+      e.preventDefault(); e.stopImmediatePropagation(); atPick(atItems[atSel]);
+    } else if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); atHide(); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") setTimeout(atShow, 0);
+  }, true);
+  input.addEventListener("blur", function () { setTimeout(atHide, 150); });
+  window.addEventListener("resize", atHide);
+  function atTyped(text) {   // "@Chef what should I cook?" written out by hand, without picking from the list
+    var m = /^@([\s\S]+)$/.exec(text); if (!m) return text;
+    var low = m[1].toLowerCase(), hit = agents.filter(function (a) { var n = a.name.toLowerCase(); return low.indexOf(n) === 0 && !/^[\w-]/.test(low.slice(n.length)); })
+      .sort(function (a, b) { return b.name.length - a.name.length; })[0];
+    if (!hit) return text;
+    guestPick(hit);
+    return m[1].slice(hit.name.length).replace(/^[\s,:]+/, "");
+  }
   function agentPaint() { // this chat's agent: name in the message box, its own welcome and ideas while the chat is empty
     var a = agentFor(currentId), main = $("main");
     main.classList.toggle("agent-chat", !!a);
@@ -2471,7 +2585,7 @@
       var sc = $("startChips"); if (sc) sc.parentNode.insertBefore(chips, sc.nextSibling);
     }
     chips.textContent = "";
-    paintPlaceholder();
+    guestPaint(); paintPlaceholder();
     agentStage(main.classList.contains("is-empty"), null);
     if (!a) return;
     hello.style.setProperty("--ag", a.color || "#7c8cff"); hello.style.setProperty("--ag2", a.color2 || a.color || "#c86bff");
@@ -2562,8 +2676,10 @@
     var raw = m.text || "";
     if (m.role === "user") {
       var pm = /\s*\[(\d+) picture\(s\)(?::\s*([^\]]*))?\]\s*$/.exec(raw);   // pictures you sent: show them, not a tag
-      if (!pm) { addBubble("user", raw); return; }
-      var ub = addBubble("user", raw.slice(0, pm.index)), names = (pm[2] || "").split("|").filter(Boolean), first = ub.firstChild;
+      var by = m.agent ? { id: m.agent, name: m.by || "Agent" } : null;
+      if (!pm) { guestMark(addBubble("user", raw), by); return; }
+      var ub = addBubble("user", raw.slice(0, pm.index)); guestMark(ub, by);
+      var names = (pm[2] || "").split("|").filter(Boolean), first = ub.firstChild;
       if (names.length && api && api.chat_picture) names.forEach(function (n) {
         var im = document.createElement("img"); im.alt = "Sent picture"; ub.insertBefore(im, first);
         api.chat_picture(n).then(function (r) { if (r && r.url) im.src = r.url; else im.remove(); }).catch(function () { im.remove(); });
@@ -2632,6 +2748,7 @@
     return api.open_chat(id).then(function (data) {
       if (currentId !== id || n !== openSeq) return;
       if (!data || data.error) { chatLost(id); return; }
+      if (data.guest && !(id in guestOf)) (agentById(data.guest) ? Promise.resolve() : agentsLoad()).then(function () { if (!(id in guestOf)) guestSet(id, agentById(data.guest)); });
       var all = data.messages || [], cut = Math.max(0, all.length - 40);
       all.slice(cut).forEach(showStored); // what you see first is drawn at once
       if (cut) olderIn(id, all.slice(0, cut)); else { workRestore(id); whoRestore(id); changesRestore(id); }
@@ -2993,20 +3110,30 @@
     { label: "Fix my PC", text: "My PC feels slow. Find out why and tell me what you see.", icon: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>' }
   ];
   function greetWord() { var h = new Date().getHours(); return h < 5 ? "Hello" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; }
+  var LINES = ["Ready when you are.", "What do you need today?", "What's on your mind?", "Where do we start?", "Tell me what you need.",
+    "Hand me something.", "What are we fixing today?", "Got an idea? Let's hear it.", "Big or small, I'm on it.", "What's next?",
+    "Ask me anything.", "Let's get it done.", "What should I take care of?", "Your move."];
+  function startLine() {   // another line for every new chat, never the same one twice in a row
+    var last = -1, i;
+    try { last = parseInt(localStorage.getItem("atlas_line"), 10); } catch (x) { /* ignore */ }
+    do { i = Math.floor(Math.random() * LINES.length); } while (i === last);
+    try { localStorage.setItem("atlas_line", String(i)); } catch (x) { /* ignore */ }
+    return LINES[i];
+  }
   function paintGreeting() {
     var g = $("startGreet"), t = document.querySelector(".wl-title");
     if (g) g.querySelector("h1").textContent = greetWord();
     if (t) {
       t.textContent = "";
       var a = document.createElement("span"); a.className = "wl-hi"; a.textContent = greetWord();
-      var b = document.createElement("span"); b.className = "wl-sub"; b.textContent = "What are we building today?";
+      var b = document.createElement("span"); b.className = "wl-sub"; b.textContent = startLine();
       t.appendChild(a); t.appendChild(b);
     }
   }
   (function buildStartPage() {
     var wrap = $("composerWrap"); if (!wrap || $("startGreet")) return;
     var g = document.createElement("div"); g.id = "startGreet";
-    g.innerHTML = "<h1></h1><p>What are we building today?</p>";
+    g.innerHTML = "<h1></h1><p></p>";
     wrap.insertBefore(g, wrap.firstChild);
     var chips = document.createElement("div"); chips.id = "startChips"; chips.setAttribute("role", "group"); chips.setAttribute("aria-label", "Ideas");
     STARTS.forEach(function (s) {
@@ -3271,7 +3398,7 @@
      ("Explored 3 files, ran 6 commands, edited index.html"); the open group shows its steps live ---------- */
   var OWN_VERB = { Write: ["Writing", "Wrote"], Edit: ["Editing", "Edited"], MultiEdit: ["Editing", "Edited"], NotebookEdit: ["Editing", "Edited"], Read: ["Reading", "Read"], read_file: ["Reading", "Read"],
     Bash: ["Running", "Ran"], PowerShell: ["Running", "Ran"], run_powershell: ["Running", "Ran"],
-    WebSearch: ["Searching the web", "Searched the web"], WebFetch: ["Reading", "Read"], Grep: ["Searching", "Searched"], Glob: ["Finding files", "Found files"], LS: ["Listing", "Listed"], list_files: ["Listing", "Listed"],
+    WebSearch: ["Searching the web", "Searched the web"], web_search: ["Searching the web", "Searched the web"], WebFetch: ["Reading", "Read"], read_link: ["Reading", "Read"], Grep: ["Searching", "Searched"], Glob: ["Finding files", "Found files"], LS: ["Listing", "Listed"], list_files: ["Listing", "Listed"],
     Skill: ["Loading skill", "Loaded skill"], open_preview: ["Opening preview", "Opened preview"], Task: ["Delegating", "Delegated"], Agent: ["Delegating", "Delegated"] };
   var CAT = {   // [present, past, singular noun, plural noun]
     explore: ["Exploring", "Explored", "file", "files"], search: ["Searching", "Searched", "search", "searches"], web: ["Reading", "Read", "page", "pages"],
@@ -3332,8 +3459,8 @@
     else if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(name)) cat = "edit";
     else if (/^(Read|read_file)$/.test(name) && /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(arg)) { cat = "look"; verb = ["Looking at", "Looked at"]; }
     else if (/^(Read|read_file|Glob|Grep|LS|list_files)$/.test(name)) cat = "explore";
-    else if (name === "WebSearch") cat = "search";
-    else if (name === "WebFetch") { cat = "web"; hint = String(arg).replace(/^https?:\/\/(www\.)?/, "").split(/[\/?#]/)[0]; }
+    else if (name === "WebSearch" || name === "web_search") cat = "search";
+    else if (name === "WebFetch" || name === "read_link") { cat = "web"; hint = String(arg).replace(/^https?:\/\/(www\.)?/, "").split(/[\/?#]/)[0]; }
     else if (name === "Skill") cat = "skill";
     if (!verb) { var nice = name.replace(/^mcp__.*__/, "").replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"); nice = nice.charAt(0).toUpperCase() + nice.slice(1); verb = [nice, nice]; }
     return { cat: cat, label: verb, hint: hint };
@@ -3832,6 +3959,7 @@
     chev: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>',
     x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>'
   };
+  var TRAY_SPIN = '<span class="tr-spin" aria-hidden="true"></span>';
   function trayShow() {
     var t = $("tray"); if (!t) return;
     var on = !!($("trayRows").firstChild || (qBar && !qBar.hidden));
@@ -3870,6 +3998,7 @@
     return {
       todos: (todos.length && (s.busy || left.length)) ? todos.map(function (t) { return [t.text, t.doing, t.status]; }) : [],
       agents: (s.agents || []).map(function (a) { return [a.id, a.label, a.done]; }),
+      busy: !!s.busy, auto: !!s.auto,
       bg: (s.bg || []).map(function (j) { return [j.id, j.label, j.cmd]; }),
       site: s.site && traySiteHidden[currentId] !== s.site.path ? [s.site.path, s.site.name, s.site.folder] : null
     };
@@ -3909,15 +4038,19 @@
       if (!list.length) return;
       if (list.length === 1) { box.appendChild(rowOf(list[0])); return; }
       var gk = kind + ":" + sid, open = !!trayOpen[gk];
-      var h = rowHead(gk, TRAY_IC[kind === "bg" ? "run" : "agent"], list.length + " " + many, "", { toggle: true, cls: "grp" + (open ? " open" : "") });
+      var h = rowHead(gk, kind === "ag" && agLeft ? TRAY_SPIN : TRAY_IC[kind === "bg" ? "run" : "agent"], many || list.length + " running", "", { toggle: true, cls: "grp" + (open ? " open" : "") });
       var ch = el("span", "tr-chev"); ch.innerHTML = TRAY_IC.chev; h.appendChild(ch); box.appendChild(h);
       if (open) { var sub = el("div", "tr-sub"); list.forEach(function (x) { sub.appendChild(rowOf(x)); }); box.appendChild(sub); }
     }
-    group("ag", s.agents || [], "helper", "helpers working", function (a) {
-      var r = rowHead("ag:" + a.id, TRAY_IC.agent, a.label, a.done ? "Done" : fmtDur(a.secs || 0), { cls: a.done ? "done" : "busy", title: a.label });
+    /* the answer above is written but helpers still work: say so, or the chat looks finished */
+    var ags = s.agents || [], agLeft = ags.filter(function (a) { return !a.done; }).length, still = s.busy ? "" : "Still working: ";
+    var agMany = !agLeft ? ags.length + " helpers done" : still + (agLeft < ags.length ? agLeft + " of " : "") + ags.length + " helpers" + (still ? "" : " working");
+    if (s.auto && !s.busy && !agLeft) box.appendChild(rowHead("auto:" + sid, TRAY_SPIN, "Still working on the answer", "", { cls: "busy" }));
+    group("ag", ags, "helper", agMany, function (a) {
+      var r = rowHead("ag:" + a.id, a.done ? TRAY_IC.agent : TRAY_SPIN, (a.done || ags.length > 1 ? "" : still) + a.label, a.done ? "Done" : fmtDur(a.secs || 0), { cls: a.done ? "done" : "busy", title: a.label });
       return r;
     });
-    group("bg", s.bg || [], "job", "running", function (j) {
+    group("bg", s.bg || [], "job", "", function (j) {
       var r = rowHead("bg:" + j.id, TRAY_IC.run, j.label, fmtDur(j.secs || 0), { cls: "busy", title: j.cmd || j.label });
       trayBtn(r, "Stop", function (b) {
         b.disabled = true; b.textContent = "Stopping…";
@@ -3987,17 +4120,18 @@
   function qGo(q) {
     qHold[q.sid] = Date.now() + 3000; // the next queued message of this chat waits until this one has really started
     if (q.sid === currentId) {
-      var ub = addBubble("user", q.shown);
+      guestSay(q.guest ? q.guest.id : "");
+      var ub = addBubble("user", q.shown); guestMark(ub, q.guest);
       var ubFirst = ub.firstChild;   // pictures in the order you added them
       q.images.forEach(function (p) {
         var im = document.createElement("img"); im.src = picUrl(p); im.alt = "Sent picture";
         ub.insertBefore(im, ubFirst);
       });
-      startWork(q.sid, q.mode, q.text, q.images, q.now);
+      startWork(q.sid, q.mode, q.text, q.images, q.now, q.guest);
     } else { // the chat is not on screen: start it quietly (the dot in the chat list shows it works)
       pushThink();
       var m = q.mode, imgs = q.images.length ? q.images : null;
-      (isChatMode(m) ? api.chat_send(q.sid, q.text, imgs, m, !!q.now) : api.job_start(q.sid, q.text, m, imgs, !!q.now)).then(function (r) {
+      (isChatMode(m) ? api.chat_send(q.sid, q.text, imgs, m, !!q.now, q.guest ? q.guest.id : "") : api.job_start(q.sid, q.text, m, imgs, !!q.now, q.guest ? q.guest.id : "")).then(function (r) {
         if (r && r.ok) setRunning(q.sid, true); else toast((r && r.error) || "A queued message could not start.");
       }).catch(noop);
     }
@@ -4066,6 +4200,7 @@
     void donePop.offsetWidth; donePop.classList.add("show");
     clearTimeout(donePopT); donePopT = setTimeout(hide, 7000);
   };
+  window.auraRenamed = function () { refreshSessions(); };   // a finished chat got its name
   window.auraOpenChat = function (sid) {
     if (!sid) return;
     if (sid !== currentId) openSession(sid);
@@ -4337,6 +4472,11 @@
     if (!text && !pics.length && !docs.length && emptyIdea && !messagesEl.querySelector(".msg")) text = emptyIdea.replace(/\.{3}$/, "");
     if (!text && !pics.length && !docs.length) return;
     if (!api || !currentId) { toast("One moment, the chat is still loading."); return; }
+    if (text.charAt(0) === "@" && !editing) {
+      var said = atTyped(text);
+      if (said !== text && !said && !pics.length && !docs.length) { putInInput(""); return; }   // only a name: the agent is there, now ask it something
+      text = said;
+    }
     var raw = input.value, rawPics = pics.slice(), rawDocs = docs.slice();
     var images = pics.slice(), files = docs.filter(function (f) { return f.paste == null; }), shown = text;
     var blocks = docs.filter(function (f) { return f.paste != null; }).map(function (f) { return pasteBlock(f.paste); }).join("\n");
@@ -4357,7 +4497,7 @@
       var qtxt = rawQuotes.map(function (t) { return "> " + t; }).join("\n");
       text = (qtxt + "\n\n" + text).trim(); shown = (qtxt + "\n\n" + shown).trim();
     }
-    var q = { sid: currentId, mode: mode, text: text, shown: shown, images: images, raw: raw, pics: rawPics, docs: rawDocs, quotes: rawQuotes };
+    var q = { sid: currentId, mode: mode, text: text, shown: shown, images: images, raw: raw, pics: rawPics, docs: rawDocs, quotes: rawQuotes, guest: guestOf[currentId] || null };
     var sid = currentId, waiting = busy || sendChecking[sid] || queue.some(function (x) { return x.sid === sid; });
     if (waiting) { qAdd(q, null); return; } // the chat is working: hold the message until it is finished
     sendChecking[sid] = true;
@@ -4369,13 +4509,13 @@
   }
   /* Atlas mode streams from the chat's own background process; the other modes run as a background job.
      Either way the answer is saved into THIS chat, even if you switch to another one meanwhile. */
-  function startWork(sid, m, text, images, now) {
+  function startWork(sid, m, text, images, now, guest) {
     if (!window.atlasCloud) keepMode(sid, m);
     pushThink();
     var v = attachRun(sid, { kind: isChatMode(m) ? "aura" : "job", elapsed: 0, items: [],
                              mode: m, phase: m === "polish" ? "polish" : (images.length ? "look" : "think") });
     var imgs = images.length ? images : null;
-    (isChatMode(m) ? api.chat_send(sid, text, imgs, m, !!now) : api.job_start(sid, text, m, imgs, !!now)).then(function (r) {
+    (isChatMode(m) ? api.chat_send(sid, text, imgs, m, !!now, guest ? guest.id : "") : api.job_start(sid, text, m, imgs, !!now, guest ? guest.id : "")).then(function (r) {
       if (!r || !r.ok) { v.fail((r && r.error) || "Atlas could not start. Please try again."); return; }
       if (v.stopped()) api.chat_stop(sid).catch(noop); // Stop was pressed while it was starting
       v.start();
@@ -4495,7 +4635,14 @@
     var next = u.nextElementSibling; if (next && next.classList.contains("who-line")) next.remove();
     var label = modeLabel(id), w = document.createElement("div"); w.className = "who-line";
     var t = document.createElement("span"); t.textContent = String(label).replace(/^Claude /, "");
-    w.appendChild(logoEl(id, label)); w.appendChild(t); u.after(w); return w;
+    var a = u.dataset.agent ? agentById(u.dataset.agent) || { id: u.dataset.agent, name: u.dataset.by } : null;
+    if (!a && agentFor(currentId)) {   // once somebody was called in, the chat's own agent shows its name too
+      var us = Array.prototype.slice.call(messagesEl.querySelectorAll(".msg.user"));
+      if (us.slice(0, us.indexOf(u)).some(function (x) { return x.dataset.agent; })) a = agentFor(currentId);
+    }
+    if (a) { w.classList.add("ag"); w.appendChild(agentAvatar(a, "xs")); w.appendChild(agEl("b", "", a.name)); }
+    else w.appendChild(logoEl(id, label));
+    w.appendChild(t); u.after(w); return w;
   }
   var whoStore = {};
   try { whoStore = JSON.parse(localStorage.getItem("auraWho") || "{}") || {}; } catch (e) { whoStore = {}; }
@@ -4511,10 +4658,18 @@
     var ks = Object.keys(whoStore); while (ks.length > 300) delete whoStore[ks.shift()];
     whoKeep();
   }
+  function whoAgents() {   // an agent's answer whose model is not known any more: its name alone
+    Array.prototype.forEach.call(messagesEl.querySelectorAll(".msg.user[data-agent]"), function (u) {
+      if (u.nextElementSibling && u.nextElementSibling.classList.contains("who-line")) return;
+      var w = agEl("div", "who-line ag"); w.appendChild(agentAvatar(agentById(u.dataset.agent) || { id: u.dataset.agent, name: u.dataset.by }, "xs")); w.appendChild(agEl("b", "", u.dataset.by)); u.after(w);
+    });
+  }
   function whoRestore(sid) {
-    var c = whoStore[sid]; if (!c) return;
+    guestLines();
+    var c = whoStore[sid]; if (!c) { whoAgents(); return; }
     var users = messagesEl.querySelectorAll(".msg.user");
     Object.keys(c).forEach(function (k) { var u = users[+k]; if (u) whoLine(u.querySelector(".bubble"), c[k]); });
+    whoAgents();
   }
   function buildPills() {
     var wrap = $("pills");
