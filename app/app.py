@@ -42,6 +42,7 @@ if TUNER and not os.environ.get("ATLAS_WORK_DIR"):   # opened without tuner.bat 
 
 sys.path.insert(0, str(ROOT / "src"))
 
+import chat_name
 import chat_store
 import live_state
 import no_window
@@ -56,7 +57,7 @@ import or_http
 import or_models
 import agents_cat
 import agents_user
-from chat_context import build_context, strip_tag
+from chat_context import build_context, full_context, strip_tag
 from frame_policy import can_embed
 from site_finder import newest_html
 import undo_journal
@@ -109,6 +110,24 @@ AURA_SILENT_SECONDS = 15 * 60           # Atlas mode: a turn with no sign of lif
 PROGRESS_PREFIX = "@@aura "             # live step lines from agent.py (never shown as text)
 WORKING_ELSEWHERE = "This chat is still working. Wait for it to finish, or press Stop."
 TASK_ID_RE = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>")
+
+
+def _has_tool_result(obj) -> bool:
+    content = (obj.get("message") or {}).get("content")
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+
+
+def _helper_launched(obj, block) -> bool:
+    """True when a helper agent's result only says that it STARTED (it works on in the background)."""
+    info = obj.get("tool_use_result") or obj.get("toolUseResult")
+    if isinstance(info, dict) and (info.get("isAsync") is True or str(info.get("status") or "").endswith("_launched")):
+        return True
+    c = block.get("content")
+    if isinstance(c, list):
+        c = next((x.get("text") for x in c if isinstance(x, dict) and x.get("type") == "text"), "")
+    return str(c or "").lstrip().startswith("Async agent launched")
+
+
 BG_MAX_SECONDS = 6 * 3600               # a background job we never heard end is forgotten after 6 hours
 CHIP_TEXT = {"read": "Read files", "search": "Searched", "edit": "Edited files", "run": "Ran a command",
              "work": "Completed a task", "build": "Built and tested", "web": "Looked something up",
@@ -382,7 +401,8 @@ def _store_add(sid, role, text) -> None:
     with _STORE:
         if role == "user" and chat_store.ensure_session(CHATS_DIR, sid):   # you write in a chat = it must exist
             _log("chat %s was gone (cleaned up while empty): made again" % sid)
-        chat_store.add_message(CHATS_DIR, sid, role, text)
+        a = _guest(sid)   # an agent called in with @: its messages carry its name
+        chat_store.add_message(CHATS_DIR, sid, role, text, {"agent": a["id"], "by": a["name"]} if a else None)
 
 
 def _store_load(sid) -> dict:
@@ -483,6 +503,59 @@ def _agent_note(sid) -> str:
     return agents_cat.prompt_block(_chat_agent(sid))
 
 
+def _guest(sid):
+    """The agent called into this chat with @ (dict), or None. It answers until it is sent away."""
+    try:
+        return _agent_get(_read_text(_side_file(sid, ".guest"))) if str(sid).isalnum() else None
+    except Exception:
+        return None
+
+
+def _set_guest(sid, agent_id) -> None:
+    """agent_id None = leave it as it is, "" = nobody (the chat's own agent or model answers again)."""
+    if agent_id is None or not str(sid).isalnum():
+        return
+    a, base = (_agent_get(agent_id) if agent_id else None), _chat_agent(sid)
+    if a and not (base and base["id"] == a["id"]):
+        _side_file(sid, ".guest").write_text(a["id"], encoding="utf-8")
+    else:
+        _unlink(_side_file(sid, ".guest"))
+
+
+def _note_now(sid) -> str:
+    """The agent instructions for a model that gets them new with every message (local and online models)."""
+    a = _guest(sid)
+    return agents_cat.guest_block(a, _chat_agent(sid)) if a else _agent_note(sid)
+
+
+def _claude_id(sid) -> str:
+    saved = _read_text(_side_file(sid, ".claude"))
+    return saved[4:] if saved.startswith("new:") else saved
+
+
+def _guest_note(sid) -> str:
+    """For a Claude chat: what its running conversation must hear about who answers now ("" = nothing new)."""
+    try:
+        told = json.loads(_read_text(_side_file(sid, ".told")) or "{}")
+    except ValueError:
+        told = {}
+    a, same = _guest(sid), told.get("chat") == _claude_id(sid)   # a fresh conversation has heard nothing yet
+    return agents_cat.guest_note(a, _chat_agent(sid), left=told.get("name") if same else None,
+                                 known=bool(a and same and told.get("agent") == a["id"]))
+
+
+def _guest_told(sid) -> None:
+    """The message went out: remember what that conversation knows."""
+    a, f = _guest(sid), _side_file(sid, ".told")
+    try:
+        if a:
+            f.write_text(json.dumps({"chat": _claude_id(sid), "agent": a["id"], "name": a["name"]}), encoding="utf-8")
+        else:
+            _unlink(f)
+    except OSError as exc:
+        _log("could not note the called agent: " + repr(exc))
+
+
 def _valid_pictures(images) -> list:
     return [im for im in (images or []) if isinstance(im, dict) and im.get("data")]
 
@@ -540,11 +613,15 @@ def _prune_old_pictures() -> None:
         pass
 
 
-def _history(sid, since_tag=None) -> str:
-    """What was already said in this chat (maybe in another mode), so the current mode knows."""
+def _history(sid, since_tag=None, full=0) -> str:
+    """What was already said in this chat (maybe in another mode), so the current mode knows.
+    full = room in characters for (nearly) the whole chat with names, for the model that answers in it."""
     try:
         messages = [m for m in _store_load(sid)["messages"]   # Atlas's own notes/errors are not conversation
                     if not (m.get("role") == "assistant" and strip_tag(m.get("text", ""))[0] in ("App", "Note"))]
+        if full:
+            own = (_chat_agent(sid) or {}).get("name", "")
+            return full_context(messages, since_tag, lambda m: m.get("by") or own, max_chars=full)
         return build_context(messages, since_tag=since_tag) if since_tag else build_context(messages)
     except Exception:
         return ""
@@ -772,7 +849,7 @@ def run_claude(prompt, model, extra=None, timeout=1800, should_stop=None, effort
         out, err, code, reason = no_window.run_capture(
             [exe, "-p", "--model", model, "--permission-mode", "bypassPermissions"]
             + ([] if any(a in ("--resume", "--session-id") for a in (extra or [])) else ["--no-session-persistence"])   # side questions leave no transcript behind
-            + ["--append-system-prompt", AURA_PERSONA,
+            + ["--append-system-prompt", AURA_PERSONA + " " + atlas_facts.text(local=not CLOUD_ONLY),
              "--disallowedTools", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
             + undo + _effort_args(effort) + (extra or []),
             timeout, cwd=str(WORK_DIR), env=env, input_text=prompt, should_stop=should_stop)
@@ -1334,7 +1411,7 @@ def _export_parts(data) -> tuple:
         text = mask_self(str(m.get("text", "")))
         if not user:
             text = _TAG_RE.sub("", text)
-        parts.append(("You" if user else "Atlas", text))
+        parts.append(("You" if user else str(m.get("by") or "Atlas"), text))
     return title, parts
 
 
@@ -2287,6 +2364,14 @@ class Api:
             _log("agent_bind failed: " + repr(exc))
             return {"ok": False}
 
+    def guest_set(self, sid, agent_id="") -> bool:
+        """You sent the called agent away (x). While an answer is still coming nothing changes: the next message tells."""
+        sid = str(sid)
+        if self._chat_working(sid):
+            return False
+        _set_guest(sid, str(agent_id or ""))
+        return True
+
     def chat_agent(self, sid):
         """The agent a chat belongs to, or None."""
         return _chat_agent(sid)
@@ -2440,6 +2525,61 @@ class Api:
         """Settings > 'Notify me when Atlas finishes'."""
         Api._notify_on = bool(on)
         return {"ok": True}
+
+    _naming = set()   # chats being named right now
+
+    def _name_chat(self, sid, mode="") -> None:
+        """After a finished answer: the chat gets a short name that says what got done (src/chat_name.py). The kind of
+        model that answered also names it, so a chat with a model on this PC never leaves the PC for its name."""
+        sid = str(sid)
+        if sid in Api._naming or self.is_incognito(sid):
+            return
+        Api._naming.add(sid)
+        try:
+            with _STORE:
+                data = chat_name.load(CHATS_DIR, sid)
+            if not data or not chat_name.due(data):
+                return
+            name = chat_name.clean(self._ask_name(chat_name.prompt(data), chat_name.who(data), str(mode or "")))
+            if not name:
+                return
+            with _STORE:
+                saved = chat_name.save(CHATS_DIR, sid, name, chat_name.count(data))
+            win = getattr(self, "_main_win", None)
+            if saved and win:
+                win.evaluate_js("window.auraRenamed && window.auraRenamed()")
+        except Exception as exc:
+            _log("naming the chat failed: " + repr(exc))
+        finally:
+            Api._naming.discard(sid)
+
+    @staticmethod
+    def _ask_name(ask, who, mode) -> str:
+        """One tiny question to the model family that answered the chat. '' when it cannot answer."""
+        if who == "Claude":
+            exe = shutil.which("claude")
+            if not exe:
+                return ""
+            out, _err, code, reason = no_window.run_capture(
+                [exe, "-p", "--model", QUICK_MODEL, "--system-prompt", chat_name.SYSTEM, "--tools", "", "--strict-mcp-config",
+                 "--setting-sources", "", "--no-session-persistence"],
+                60, cwd=tempfile.gettempdir(), env=_clean_env("off"), input_text=ask)
+            return "" if code or reason else out
+        msgs = [{"role": "system", "content": chat_name.SYSTEM}, {"role": "user", "content": ask}]
+        if who == "OpenRouter":
+            key = _read_text(OR_KEY_FILE).strip()
+            if not key or not mode.startswith("or:"):
+                return ""
+            gw = or_gateway.Gateway(key, build_mode=not OR_LIVE_FLAG.exists(), http=or_http.RequestsHttp())
+            return "".join(gw.chat(mode[3:], msgs, max_tokens=600, temperature=0.2))
+        if who in ("Local", "Qwen"):
+            import requests
+            url = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+            model = mode[3:] if mode.startswith("ol:") else (_read_text(ROOT / "model.txt") or "qwen3.8:27b")
+            body = {"model": model, "stream": False, "think": False, "messages": msgs,   # same num_ctx as agent.py: another one would load the model again
+                    "options": {"temperature": 0.2, "num_predict": 200, "num_ctx": int(os.environ.get("QWEN_NUM_CTX") or (32768 if mode.startswith("ol:") else 65536))}}
+            return str(requests.post(url + "/api/chat", json=body, timeout=(5, 90)).json().get("message", {}).get("content", ""))
+        return ""
 
     def _work_done(self, sid, reply, error=False) -> None:
         """A chat finished its work. Atlas in the background (minimized / another app in front): a Windows
@@ -2774,6 +2914,7 @@ class Api:
                 with state["lock"]:
                     if state.get("busy"):
                         data = _store_load(sid)
+                        data["guest"] = (_guest(sid) or {}).get("id", "")
                         del state["events"][:]
                         data["run"] = {"kind": kind, "mode": state.get("mode", "claude"),
                                        "elapsed": max(0.0, time.time() - state.get("started", time.time())),
@@ -2781,7 +2922,7 @@ class Api:
                                        "items": live_state.snapshot(state["live"])}
                         return data
             data = _store_load(sid)
-            data["run"] = None
+            data["run"], data["guest"] = None, (_guest(sid) or {}).get("id", "")
             return data
         except Exception as exc:
             _log("open_chat failed: " + repr(exc))
@@ -2792,7 +2933,7 @@ class Api:
     def chat_status(self, sid) -> dict:
         """What the status tray above the message box shows for this chat: running background jobs, helper agents,
         the model's to-do list, and the page this chat made."""
-        out = {"bg": [], "agents": [], "todos": [], "site": None, "busy": False}
+        out = {"bg": [], "agents": [], "todos": [], "site": None, "busy": False, "auto": False}
         try:
             sid = str(sid)
             with self._chats_lock:
@@ -2802,6 +2943,7 @@ class Api:
                 with st["lock"]:
                     now = time.time()
                     out["busy"] = bool(st.get("busy"))
+                    out["auto"] = bool(alive and st.get("auto"))   # reacting to a finished helper or job by itself
                     agents = st.get("agents") or {}
                     for tid, t0 in sorted((st.get("bg") or {}).items(), key=lambda kv: kv[1]):
                         if not alive or tid in agents or now - t0 > BG_MAX_SECONDS:
@@ -2929,7 +3071,7 @@ class Api:
                     _unlink(CHATS_DIR / "_thumbs" / name)
                 if sid.isalnum():
                     shutil.rmtree(UNDO_DIR / sid, ignore_errors=True)
-                for ext in (".claude", ".summary", ".site", ".agent", ".incog"):
+                for ext in (".claude", ".summary", ".site", ".agent", ".guest", ".told", ".incog"):
                     _unlink(_side_file(sid, ext))
             return ok
         except Exception as exc:
@@ -4021,7 +4163,8 @@ class Api:
         """Save the user's message; return (prompt with earlier context, pictures, mode)."""
         text = str(text or "")
         images = _valid_pictures(images)
-        context = _history(sid)
+        room = 24000 if str(mode).startswith(("or:", "ol:")) else max(3000, min(16000, MAX_ARG_CHARS - len(text) - 6000))   # Qwen gets it on a command line
+        context = _history(sid, full=room)
         _store_add(sid, "user", _user_line(text, images))
         if context and text.strip() and not images:  # with a picture, earlier answers must not get in the way
             text = context + "New request from the user: " + text
@@ -4083,7 +4226,7 @@ class Api:
 
     def _run_model(self, spec, text, images, job, who):
         """Run a picked model through agent.py and turn its result into (reply, who)."""
-        spec["system"] = _agent_note((job or {}).get("sid")) + _incog_note((job or {}).get("sid"))
+        spec["system"] = _note_now((job or {}).get("sid")) + _incog_note((job or {}).get("sid"))
         box = {}
         reply = self._ask_local(text, images, job, spec=spec, box=box, who=who)
         if reply == "Stopped.":
@@ -4204,7 +4347,7 @@ class Api:
         while time.time() < end and self._chat_working(sid):
             time.sleep(0.1)
 
-    def job_start(self, sid, text, mode="auto", images=None, now=False) -> dict:
+    def job_start(self, sid, text, mode="auto", images=None, now=False, guest=None) -> dict:
         """Start Quick / Local / Big project / Polish for this chat in the background. Returns {"ok": True}
         at once; the answer arrives through job_poll (and is saved into this chat, whichever chat is open)."""
         try:
@@ -4224,6 +4367,7 @@ class Api:
                        "phase": "think", "events": [], "live": [], "lock": threading.Lock()}
                 self._jobs[sid] = job
             try:
+                _set_guest(sid, guest)
                 text, images, mode = self._begin_turn(sid, text, mode, images)
             except Exception as exc:
                 _log("job_start could not save the message: " + repr(exc))
@@ -4265,6 +4409,8 @@ class Api:
             live_state.push(job["events"], ev)
         if who != "Note":   # not after Stop
             threading.Thread(target=self._work_done, args=(sid, reply, who == "App"), daemon=True).start()
+            if who != "App":
+                threading.Thread(target=self._name_chat, args=(sid, mode), daemon=True).start()
 
     def _job_event(self, job, ev) -> None:
         if not job:
@@ -4357,7 +4503,7 @@ class Api:
             env.update(AURA_PROGRESS="1", AGENT_DEADLINE=str(limit - 60), PYTHONUNBUFFERED="1")
             if job and job.get("own"):
                 env["AURA_OWN"] = "1"
-                env["AGENT_NOTE"] = _agent_note(job.get("sid")) + _incog_note(job.get("sid"))
+                env["AGENT_NOTE"] = _note_now(job.get("sid")) + _incog_note(job.get("sid"))
             if job and job.get("sid"):
                 env["AURA_UNDO_PTR"] = str(_undo_ptr(job["sid"]))
                 env["ATLAS_CHAT"] = str(job["sid"])   # open_preview.py tells the window which chat asked
@@ -4947,17 +5093,24 @@ class Api:
                     continue
                 if isinstance(b, dict) and b.get("type") == "tool_result":
                     ag = (st.get("agents") or {}).get(str(b.get("tool_use_id") or ""))
-                    if ag and not ag.get("bg"):
+                    if ag and _helper_launched(obj, b):   # helpers run in the background by default, also when the call does not say so
+                        ag["bg"] = True
+                        if str(b["tool_use_id"]) not in done:
+                            bg.setdefault(str(b["tool_use_id"]), ag["t"])
+                    elif ag and not ag.get("bg"):
                         ag["done"] = True
         ended = []
         if sub == "background_tasks_changed":          # the full list of running jobs (also sent when one STARTS)
             if obj.get("tasks") == [] and bg:
+                for tid in bg:
+                    if tid in (st.get("agents") or {}):
+                        st["agents"][tid]["done"] = True
                 bg.clear()
                 st["bg_seen"] = st["bg_noticed"] = True
         elif typ == "system" and "task" in sub and sub not in ("task_started", "task_progress", "task_updated"):
             if str(obj.get("status") or "") not in ("running", "started", "pending"):
                 ended.append(str(obj.get("tool_use_id") or ""))
-        elif typ == "user" and "<task-notification>" in line:
+        elif typ == "user" and "<task-notification>" in line and not _has_tool_result(obj):   # (a file or page that only mentions the word is no notice)
             ids = TASK_ID_RE.findall(line)
             ended.extend(ids or [""] * line.count("<task-notification>"))
         for tid in ended:
@@ -5077,6 +5230,8 @@ class Api:
                         st["busy"] = False
                         failed = any(ev.get("t") == "done" and ev.get("error") for ev in events)
                         threading.Thread(target=self._work_done, args=(sid, reply, failed), daemon=True).start()
+                        if not failed:
+                            threading.Thread(target=self._name_chat, args=(sid,), daemon=True).start()
                     if events and not st["stopped"]:
                         self._publish(st, events)
                 if is_result:
@@ -5242,7 +5397,7 @@ class Api:
 
     def _compose_chat_message(self, sid, text, images):
         """Build the message for the chat process. Returns (content, used_summary)."""
-        context = _history(sid, since_tag="Claude")  # only what happened in the other modes since
+        context = _history(sid, since_tag="Claude", full=24000)  # only what happened in the other modes since
         if context and text.strip() and not images:
             text = context + "New message from the user: " + text
         carried = _read_text(_side_file(sid, ".summary"))
@@ -5261,6 +5416,7 @@ class Api:
         if carried:
             text = ("Summary of this chat so far (Qwen wrote it to save tokens; treat it as your memory):\n" + carried
                     + "\n\nNow the user says:\n" + text)
+        text = _guest_note(sid) + text
         if not images:
             return text, bool(carried)
         blocks = [{"type": "image", "source": {"type": "base64", "media_type": im.get("media_type", "image/png"),
@@ -5296,7 +5452,7 @@ class Api:
             _kill_tree(st["proc"])
             return
 
-    def chat_send(self, sid, text, images=None, mode="claude", now=False) -> dict:
+    def chat_send(self, sid, text, images=None, mode="claude", now=False, guest=None) -> dict:
         sid = str(sid)
         if TUNER:
             mode = "opus"   # the Tuner is always Claude Opus 5.6 working on the real Atlas
@@ -5307,17 +5463,18 @@ class Api:
                 return {"ok": False, "error": WORKING_ELSEWHERE}
             self._sending.add(sid)
         try:
-            return self._chat_send(sid, text, images, mode)
+            return self._chat_send(sid, text, images, mode, guest)
         finally:
             with self._jobs_lock:
                 self._sending.discard(sid)
 
-    def _chat_send(self, sid, text, images, mode) -> dict:
+    def _chat_send(self, sid, text, images, mode, guest=None) -> dict:
         try:
             if self._chat_working(sid):
                 return {"ok": False, "error": WORKING_ELSEWHERE}
             text = text or ""
             images = _valid_pictures(images)
+            _set_guest(sid, guest)
             content, used_summary = self._compose_chat_message(sid, text, images)
             _undo_begin(sid)
             line = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
@@ -5354,6 +5511,7 @@ class Api:
                     _start_sign_in()
                 self._save_answer(sid, err, "App")
                 return {"ok": False, "error": err}
+            _guest_told(sid)
             if used_summary:
                 _unlink(_side_file(sid, ".summary"))
             return {"ok": True}

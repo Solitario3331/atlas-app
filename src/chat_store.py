@@ -82,12 +82,13 @@ def ensure_session(d, sid: str) -> bool:
     return True
 
 
-def add_message(d, sid: str, role: str, text: str) -> None:
+def add_message(d, sid: str, role: str, text: str, extra=None) -> None:
+    """extra = more fields kept with the message (which called agent it belongs to)."""
     _validate_sid(sid)
     if role not in ("user", "assistant"):
         raise ValueError(f"invalid role: {role!r}")
     data = _read(d, sid)
-    data["messages"].append({"role": role, "text": text})
+    data["messages"].append(dict(extra or {}, role=role, text=text))
     if data["title"] == "New chat" and role == "user":
         stripped = re.sub(r"<pasted_text>\n.*?\n</pasted_text>", "", text, flags=re.S).strip() or ("Pasted text" if "<pasted_text>" in text else "")
         if stripped:

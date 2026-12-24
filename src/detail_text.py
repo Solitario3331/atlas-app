@@ -49,6 +49,8 @@ def agent_detail(name, args) -> str:
             return clip("recycle bin: " + _s(args.get("path")), MAX_DETAIL)
         if name == "open_website":
             return clip("open " + (_s(args.get("url")) or _s(args.get("path"))), MAX_DETAIL)
+        if name == "web_search":
+            return clip("search " + _s(args.get("query")), MAX_DETAIL)
         return clip(str(name) + " " + json.dumps(args)[:200], MAX_DETAIL)
     except Exception:
         return ""
